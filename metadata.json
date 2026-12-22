@@ -1,0 +1,6 @@
+{
+  "name": "Axis Lab Pro",
+  "description": "Industrial CAD/CAM Laser & Digital Fabrication Desktop Engine with 14 Parametric Generators, Interactive Vector Canvas, and Google Drive Sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

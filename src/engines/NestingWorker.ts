@@ -1,0 +1,2062 @@
+/**
+ * ============================================================================
+ * NestingWorker.ts (NestingWorker.js)
+ * Multi-Threaded Genetic Algorithm & No-Fit Polygon (NFP) Nesting Worker
+ * ============================================================================
+ * Executes heavy geometric collision detection (NFP / Polygonal Skyline BLF)
+ * and Genetic Evolution (Tournament Selection, OX1 Crossover, Adaptive Mutation)
+ * inside isolated CPU Worker threads without blocking the UI Main Thread.
+ *
+ * STRICT SERIALIZATION RULE:
+ * Receives only plain JSON/TypedArray DTOs (ID, width, height, polygon vertices,
+ * shapeSignature) — never complex `fabric.Object` instances — preventing
+ * DOM `DataCloneError`.
+ * ============================================================================
+ */
+
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export interface SerializableNestPart {
+  id: string;
+  originalIndex: number;
+  width: number;
+  height: number;
+  area: number;
+  /** Normalized polygon vertices relative to part center (0,0), including finger joints */
+  polygon: Point2D[];
+  /** Geometric fingerprint for Heuristic Memory (aspect, vertex count, convexity) */
+  signature: string;
+  currentRotation: number;
+  isTopper?: boolean;
+  /** Optional empty interior closed cut hole polygons relative to part center (0,0) in mm */
+  holes?: Point2D[][];
+}
+
+export interface Chromosome {
+  /** Permutation of part indices [0 .. N-1] */
+  sequence: number[];
+  /** Allowed rotation angle per part index (0, 90, 180, 270) */
+  rotations: number[];
+  fitness?: number;
+  evaluation?: WorkerNestEvaluation;
+}
+
+export interface PartPlacementDTO {
+  id: string;
+  originalIndex: number;
+  sheetIndex: number;
+  xMm: number;
+  yMm: number;
+  widthMm: number;
+  heightMm: number;
+  rotationDeg: number;
+  signature: string;
+}
+
+export interface WorkerNestEvaluation {
+  fitness: number;
+  sheetsUsed: number;
+  placedCount: number;
+  partsAreaMm2: number;
+  boundingBoxWidthMm: number;
+  boundingBoxHeightMm: number;
+  utilizationPercent: number;
+  compactEfficiencyPercent: number;
+  totalContactPerimeterMm: number;
+  gravityMomentNormalized?: number;
+  compactFirstWeightModifier?: number;
+  placements: PartPlacementDTO[];
+  winningChromosome: {
+    sequence: number[];
+    rotations: number[];
+  };
+}
+
+export interface NestingWorkerRequest {
+  workerId: number;
+  mode?: 'ISLAND_GA' | 'EVALUATE_BATCH';
+  sessionKey?: string;
+  batchId?: number;
+  parts: SerializableNestPart[];
+  sheetWidth: number;
+  sheetHeight: number;
+  partSpacing: number;
+  sheetMargin: number;
+  allowRotation90: boolean;
+  prioritizeCompactness: boolean;
+  /** 'compact-first' weight modifier (>= 1.0) favoring tighter part grouping before minimizing sheet area usage */
+  compactFirstWeightModifier?: number;
+  populationSize: number;
+  generations: number;
+  mutationRate: number;
+  seedChromosomes: Array<{ sequence: number[]; rotations: number[] }>;
+}
+
+export interface NestingWorkerBatchTask {
+  batchId: number;
+  generation: number;
+  totalGenerations: number;
+  sessionKey: string;
+  parts: SerializableNestPart[];
+  sheetWidth: number;
+  sheetHeight: number;
+  partSpacing: number;
+  sheetMargin: number;
+  allowRotation90: boolean;
+  prioritizeCompactness: boolean;
+  compactFirstWeightModifier: number;
+  mutationRate: number;
+  chromosomes: Array<{ sequence: number[]; rotations: number[] }>;
+}
+
+export interface NestingWorkerBatchResult {
+  workerId: number;
+  batchId: number;
+  generation: number;
+  totalGenerations: number;
+  evaluation: WorkerNestEvaluation | null;
+  eliteChromosomes: Array<{
+    sequence: number[];
+    rotations: number[];
+    fitness: number;
+    evaluation: WorkerNestEvaluation;
+  }>;
+  evaluationsCount: number;
+  cacheHits: number;
+  bestFitness: number;
+  averageFitness: number;
+  maxFitnessScore: number;
+  averageFitnessScore: number;
+  compactEfficiencyPercent: number;
+  utilizationPercent: number;
+}
+
+/**
+ * Self-contained Worker execution script so it can be spawned via Inline Blob URL
+ * across all CPU cores in both Vite/Browser and Electron environments.
+ */
+export const NESTING_WORKER_SOURCE = `
+"use strict";
+
+/**
+ * Rotates a 2D polygon around (0,0) by angleDeg (0, 90, 180, 270), computes its AABB,
+ * and precomputes flat Float64Array edge bounding boxes for zero-allocation collision checks.
+ */
+function rotateAndNormalizePolygon(poly, angleDeg, spacingInflation, rawHoles) {
+  const rad = (angleDeg * Math.PI) / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+
+  // Remove duplicate closing point if present
+  let cleanLen = poly.length;
+  if (
+    cleanLen > 3 &&
+    Math.hypot(poly[0].x - poly[cleanLen - 1].x, poly[0].y - poly[cleanLen - 1].y) < 1e-3
+  ) {
+    cleanLen--;
+  }
+
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const rotated = new Array(cleanLen);
+
+  for (let i = 0; i < cleanLen; i++) {
+    const p = poly[i];
+    const rx = p.x * cosA - p.y * sinA;
+    const ry = p.x * sinA + p.y * cosA;
+    rotated[i] = { x: rx, y: ry };
+    if (rx < minX) minX = rx;
+    if (ry < minY) minY = ry;
+    if (rx > maxX) maxX = rx;
+    if (ry > maxY) maxY = ry;
+  }
+
+  const w = Math.max(1, maxX - minX);
+  const h = Math.max(1, maxY - minY);
+  const cx = (minX + maxX) * 0.5;
+  const cy = (minY + maxY) * 0.5;
+
+  // Compute global polygon winding sign so outward normals never flip inward on non-convex shapes
+  let signedArea2 = 0;
+  for (let i = 0; i < cleanLen; i++) {
+    const p1 = rotated[i];
+    const p2 = rotated[(i + 1) % cleanLen];
+    signedArea2 += p1.x * p2.y - p2.x * p1.y;
+  }
+  const windingSign = signedArea2 >= 0 ? 1 : -1;
+
+  // Enforce user-configured pairwise safety clearance (default 5.0 mm, configurable >= 0.5 mm)
+  const effectiveGap = Math.max(0.5, Number(spacingInflation) || 5.0);
+  const halfGap = effectiveGap * 0.5;
+  const pad = halfGap + Math.min(0.35, halfGap * 0.25);
+  const out = new Array(cleanLen);
+  const rawVertices = new Array(cleanLen);
+
+  for (let i = 0; i < cleanLen; i++) {
+    const prev = rotated[(i - 1 + cleanLen) % cleanLen];
+    const curr = rotated[i];
+    const next = rotated[(i + 1) % cleanLen];
+
+    const e1x = curr.x - prev.x;
+    const e1y = curr.y - prev.y;
+    const l1 = Math.hypot(e1x, e1y) || 1;
+    const e2x = next.x - curr.x;
+    const e2y = next.y - curr.y;
+    const l2 = Math.hypot(e2x, e2y) || 1;
+
+    const n1x = (windingSign * e1y) / l1;
+    const n1y = (-windingSign * e1x) / l1;
+    const n2x = (windingSign * e2y) / l2;
+    const n2y = (-windingSign * e2x) / l2;
+
+    let bnx = n1x + n2x;
+    let bny = n1y + n2y;
+    const bLen = Math.hypot(bnx, bny);
+    if (bLen > 1e-3) {
+      bnx /= bLen;
+      bny /= bLen;
+    } else {
+      const rdx = curr.x - cx, rdy = curr.y - cy;
+      const rLen = Math.hypot(rdx, rdy) || 1;
+      bnx = rdx / rLen;
+      bny = rdy / rLen;
+    }
+
+    const crossTurn = (e1x * e2y - e1y * e2x) * windingSign;
+    let miterScale = 1.0;
+    if (crossTurn > 1e-4) {
+      const dotNormals = Math.max(-0.85, Math.min(1, n1x * n2x + n1y * n2y));
+      const halfCos = Math.sqrt(Math.max(0.18, (1 + dotNormals) * 0.5));
+      miterScale = Math.min(1.6, 1 / halfCos);
+    }
+
+    const vx = curr.x - minX;
+    const vy = curr.y - minY;
+    rawVertices[i] = {
+      x: vx + halfGap,
+      y: vy + halfGap
+    };
+    const effPad = pad * miterScale;
+    out[i] = {
+      x: Math.min(w + effectiveGap, Math.max(0, vx + bnx * effPad + halfGap)),
+      y: Math.min(h + effectiveGap, Math.max(0, vy + bny * effPad + halfGap))
+    };
+  }
+
+  // Strictly verify true axis-aligned rectangle (a 45°-rotated square or trapezoid is NOT axis-aligned!)
+  let isTrueAxisAlignedRect = cleanLen === 4;
+  if (isTrueAxisAlignedRect) {
+    for (let i = 0; i < 4; i++) {
+      const a = rotated[i];
+      const b = rotated[(i + 1) % 4];
+      const dx = Math.abs(b.x - a.x);
+      const dy = Math.abs(b.y - a.y);
+      if (dx > 0.05 && dy > 0.05) {
+        isTrueAxisAlignedRect = false;
+        break;
+      }
+    }
+  }
+
+  // Precompute local edge coordinates & AABBs into flat Float64Arrays for 3x faster inner loop collision checks
+  const edgeBounds = new Float64Array(cleanLen * 8);
+  const rawEdgeBounds = new Float64Array(cleanLen * 8);
+  for (let i = 0; i < cleanLen; i++) {
+    const inext = (i + 1) % cleanLen;
+    const a1 = out[i], a2 = out[inext];
+    const base = i * 8;
+    edgeBounds[base] = a1.x;
+    edgeBounds[base + 1] = a1.y;
+    edgeBounds[base + 2] = a2.x;
+    edgeBounds[base + 3] = a2.y;
+    edgeBounds[base + 4] = a1.x < a2.x ? a1.x : a2.x;
+    edgeBounds[base + 5] = a1.x > a2.x ? a1.x : a2.x;
+    edgeBounds[base + 6] = a1.y < a2.y ? a1.y : a2.y;
+    edgeBounds[base + 7] = a1.y > a2.y ? a1.y : a2.y;
+
+    const r1 = rawVertices[i], r2 = rawVertices[inext];
+    rawEdgeBounds[base] = r1.x;
+    rawEdgeBounds[base + 1] = r1.y;
+    rawEdgeBounds[base + 2] = r2.x;
+    rawEdgeBounds[base + 3] = r2.y;
+    rawEdgeBounds[base + 4] = r1.x < r2.x ? r1.x : r2.x;
+    rawEdgeBounds[base + 5] = r1.x > r2.x ? r1.x : r2.x;
+    rawEdgeBounds[base + 6] = r1.y < r2.y ? r1.y : r2.y;
+    rawEdgeBounds[base + 7] = r1.y > r2.y ? r1.y : r2.y;
+  }
+
+  // Compute true fill ratio (polyArea / bboxArea) so triangles/wedges/toppers get 180° pairing & diagonal edge-mating!
+  const polyAreaRaw = Math.abs(signedArea2) * 0.5;
+  const fillRatio = polyAreaRaw / Math.max(1, w * h);
+
+  // Rotate any genuine empty interior hole polygons into the exact same normalized local frame as rawVertices
+  const normHoles = [];
+  if (rawHoles && rawHoles.length > 0) {
+    for (let hIdx = 0; hIdx < rawHoles.length; hIdx++) {
+      const hp = rawHoles[hIdx];
+      if (!hp || hp.length < 3) continue;
+      let hMinX = Infinity, hMinY = Infinity, hMaxX = -Infinity, hMaxY = -Infinity;
+      const rhp = new Array(hp.length);
+      for (let k = 0; k < hp.length; k++) {
+        const hx = hp[k].x * cosA - hp[k].y * sinA - minX + halfGap;
+        const hy = hp[k].x * sinA + hp[k].y * cosA - minY + halfGap;
+        rhp[k] = { x: hx, y: hy };
+        if (hx < hMinX) hMinX = hx;
+        if (hy < hMinY) hMinY = hy;
+        if (hx > hMaxX) hMaxX = hx;
+        if (hy > hMaxY) hMaxY = hy;
+      }
+      if (hMaxX - hMinX >= 22 && hMaxY - hMinY >= 22) {
+        normHoles.push({ poly: rhp, minX: hMinX, minY: hMinY, maxX: hMaxX, maxY: hMaxY });
+      }
+    }
+  }
+
+  return {
+    vertices: out,
+    rawVertices,
+    edgeBounds,
+    rawEdgeBounds,
+    isAxisAlignedRect: isTrueAxisAlignedRect,
+    fillRatio,
+    holes: normHoles,
+    effectiveGap,
+    halfGap,
+    minClearanceSq: (effectiveGap - 0.05) * (effectiveGap - 0.05),
+    width: w + effectiveGap,
+    height: h + effectiveGap,
+    rawWidth: w,
+    rawHeight: h,
+    originOffsetX: -minX + halfGap,
+    originOffsetY: -minY + halfGap,
+    rotMinX: minX,
+    rotMaxX: maxX,
+    rotMinY: minY,
+    rotMaxY: maxY
+  };
+}
+
+/**
+ * Checks whether a candidate part placed at (candX, candY) sits strictly inside a placed parent's
+ * empty interior cutout hole polygon with full laser safety clearance from every hole edge.
+ */
+function fitsStrictlyInsideHole(holeWorld, candX, candY, candGeom) {
+  const gap = candGeom.effectiveGap || 5.0;
+  const gapSq = (gap - 0.08) * (gap - 0.08);
+  const raw = candGeom.rawVertices;
+  if (!raw || raw.length < 3) return false;
+  if (
+    candX < holeWorld.minX + gap * 0.5 ||
+    candY < holeWorld.minY + gap * 0.5 ||
+    candX + candGeom.width > holeWorld.maxX - gap * 0.5 ||
+    candY + candGeom.height > holeWorld.maxY - gap * 0.5
+  ) {
+    return false;
+  }
+  const hPoly = holeWorld.poly;
+  const hLen = hPoly.length;
+  // Every candidate raw vertex must lie inside the hole AND stay >= gap from every hole boundary edge
+  for (let i = 0; i < raw.length; i++) {
+    const px = raw[i].x + candX;
+    const py = raw[i].y + candY;
+    if (!pointInPolygonOffset(px, py, hPoly, 0, 0)) return false;
+    for (let e = 0; e < hLen; e++) {
+      const a = hPoly[e];
+      const b = hPoly[(e + 1) % hLen];
+      if (pointToSegmentDistSq(px, py, a.x, a.y, b.x, b.y) < gapSq) return false;
+    }
+  }
+  // Every hole vertex must stay >= gap from every candidate raw edge (handles concave holes!)
+  const rLen = raw.length;
+  for (let e = 0; e < hLen; e++) {
+    const hx = hPoly[e].x;
+    const hy = hPoly[e].y;
+    for (let i = 0; i < rLen; i++) {
+      const a = raw[i];
+      const b = raw[(i + 1) % rLen];
+      if (pointToSegmentDistSq(hx, hy, a.x + candX, a.y + candY, b.x + candX, b.y + candY) < gapSq) return false;
+    }
+  }
+  return true;
+}
+
+function segmentsIntersectCoords(ax, ay, bx, by, cx, cy, dx, dy) {
+  const ccw1 = (dy - ay) * (cx - ax) > (cy - ay) * (dx - ax);
+  const ccw2 = (dy - by) * (cx - bx) > (cy - by) * (dx - bx);
+  if (ccw1 === ccw2) return false;
+  const ccw3 = (cy - ay) * (bx - ax) > (by - ay) * (cx - ax);
+  const ccw4 = (dy - ay) * (bx - ax) > (by - ay) * (dx - ax);
+  return ccw3 !== ccw4;
+}
+
+function pointToSegmentDistSq(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1e-8) {
+    const ex = px - ax;
+    const ey = py - ay;
+    return ex * ex + ey * ey;
+  }
+  let t = ((px - ax) * dx + (py - ay) * dy) / lenSq;
+  if (t < 0) t = 0;
+  else if (t > 1) t = 1;
+  const projX = ax + t * dx;
+  const projY = ay + t * dy;
+  const ex = px - projX;
+  const ey = py - projY;
+  return ex * ex + ey * ey;
+}
+
+/**
+ * Ray-casting Point-in-Polygon test (supports optional offset ox, oy for poly)
+ */
+function pointInPolygonOffset(px, py, poly, ox, oy) {
+  let inside = false;
+  const n = poly.length;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = poly[i].x + ox, yi = poly[i].y + oy;
+    const xj = poly[j].x + ox, yj = poly[j].y + oy;
+    const intersect = ((yi > py) !== (yj > py)) &&
+      (px < ((xj - xi) * (py - yi)) / ((yj - yi) || 1e-9) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Zero-Allocation Exact Polygonal Collision & Euclidean Safety Clearance Check
+ * Accelerated with O(1) uninflated AABB Euclidean gap reject, O(1) exact rectangle short-circuit,
+ * and precomputed Float64Array per-edge bounding-box pruning.
+ */
+function polygonsCollide(placedItem, candX, candY, candW, candH, candGeom) {
+  const eps = 1e-4;
+  if (
+    candX + candW <= placedItem.x + eps ||
+    placedItem.x + placedItem.w <= candX + eps ||
+    candY + candH <= placedItem.y + eps ||
+    placedItem.y + placedItem.h <= candY + eps
+  ) {
+    return false;
+  }
+
+  const halfGap = candGeom.halfGap || 2.5;
+  const minClearSq = candGeom.minClearanceSq || 24.5;
+  const clrRadius = (candGeom.effectiveGap || 5.0) - 0.04;
+
+  // Fast-Reject #1: O(1) Euclidean distance between raw uninflated AABBs
+  const rawAx1 = placedItem.x + halfGap;
+  const rawAx2 = placedItem.x + placedItem.w - halfGap;
+  const rawAy1 = placedItem.y + halfGap;
+  const rawAy2 = placedItem.y + placedItem.h - halfGap;
+  const rawBx1 = candX + halfGap;
+  const rawBx2 = candX + candW - halfGap;
+  const rawBy1 = candY + halfGap;
+  const rawBy2 = candY + candH - halfGap;
+  const gapX = rawBx1 > rawAx2 ? rawBx1 - rawAx2 : rawAx1 > rawBx2 ? rawAx1 - rawBx2 : 0;
+  const gapY = rawBy1 > rawAy2 ? rawBy1 - rawAy2 : rawAy1 > rawBy2 ? rawAy1 - rawBy2 : 0;
+  if (gapX * gapX + gapY * gapY >= minClearSq) {
+    return false;
+  }
+
+  // Fast-Path #2: If both shapes are 4-vertex rectangles, AABB + Euclidean gap check is already exact!
+  if (placedItem.isAxisAlignedRect && candGeom.isAxisAlignedRect) {
+    return true;
+  }
+
+  const polyA = placedItem.worldPoly;
+  const candPoly = candGeom.vertices || candGeom;
+  const nA = polyA.length;
+  const nB = candPoly.length;
+  if (nA < 3 || nB < 3) return true;
+
+  const ovMinX = candX > placedItem.x ? candX : placedItem.x;
+  const ovMaxX = candX + candW < placedItem.x + placedItem.w ? candX + candW : placedItem.x + placedItem.w;
+  const ovMinY = candY > placedItem.y ? candY : placedItem.y;
+  const ovMaxY = candY + candH < placedItem.y + placedItem.h ? candY + candH : placedItem.y + placedItem.h;
+
+  // 1. Exact inflated edge-edge intersection check using precomputed Float64Array edge bounds
+  const ebA = placedItem.edgeBounds;
+  const ebB = candGeom.edgeBounds;
+  if (ebA && ebB) {
+    const px = placedItem.x, py = placedItem.y;
+    for (let i = 0; i < nA; i++) {
+      const bA = i * 8;
+      const aMinX = ebA[bA + 4] + px;
+      const aMaxX = ebA[bA + 5] + px;
+      if (aMaxX < ovMinX || aMinX > ovMaxX) continue;
+      const aMinY = ebA[bA + 6] + py;
+      const aMaxY = ebA[bA + 7] + py;
+      if (aMaxY < ovMinY || aMinY > ovMaxY) continue;
+
+      const a1x = ebA[bA] + px, a1y = ebA[bA + 1] + py;
+      const a2x = ebA[bA + 2] + px, a2y = ebA[bA + 3] + py;
+
+      for (let j = 0; j < nB; j++) {
+        const bB = j * 8;
+        const bMinX = ebB[bB + 4] + candX;
+        const bMaxX = ebB[bB + 5] + candX;
+        if (bMaxX < aMinX || bMinX > aMaxX) continue;
+        const bMinY = ebB[bB + 6] + candY;
+        const bMaxY = ebB[bB + 7] + candY;
+        if (bMaxY < aMinY || bMinY > aMaxY) continue;
+
+        if (
+          segmentsIntersectCoords(
+            a1x,
+            a1y,
+            a2x,
+            a2y,
+            ebB[bB] + candX,
+            ebB[bB + 1] + candY,
+            ebB[bB + 2] + candX,
+            ebB[bB + 3] + candY
+          )
+        ) {
+          return true;
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < nA; i++) {
+      const a1 = polyA[i];
+      const a2 = polyA[(i + 1) % nA];
+      const a1x = a1.x, a1y = a1.y;
+      const a2x = a2.x, a2y = a2.y;
+      const aMinX = a1x < a2x ? a1x : a2x;
+      const aMaxX = a1x > a2x ? a1x : a2x;
+      if (aMaxX < ovMinX || aMinX > ovMaxX) continue;
+      const aMinY = a1y < a2y ? a1y : a2y;
+      const aMaxY = a1y > a2y ? a1y : a2y;
+      if (aMaxY < ovMinY || aMinY > ovMaxY) continue;
+
+      for (let j = 0; j < nB; j++) {
+        const b1 = candPoly[j];
+        const b2 = candPoly[(j + 1) % nB];
+        const b1x = b1.x + candX, b1y = b1.y + candY;
+        const b2x = b2.x + candX, b2y = b2.y + candY;
+        if ((b1x < aMinX && b2x < aMinX) || (b1x > aMaxX && b2x > aMaxX)) continue;
+        if ((b1y < aMinY && b2y < aMinY) || (b1y > aMaxY && b2y > aMaxY)) continue;
+        if (segmentsIntersectCoords(a1x, a1y, a2x, a2y, b1x, b1y, b2x, b2y)) {
+          return true;
+        }
+      }
+    }
+  }
+
+  // 2. Exact Raw-Edge vs Raw-Edge Intersection + Euclidean Minkowski capsule clearance check
+  const rawA = placedItem.rawWorldPoly;
+  const rawB = candGeom.rawVertices;
+  const rebA = placedItem.rawEdgeBounds;
+  const rebB = candGeom.rawEdgeBounds;
+  if (rawA && rawB && rebA && rebB) {
+    const rNA = rawA.length;
+    const rNB = rawB.length;
+    const px = placedItem.x, py = placedItem.y;
+
+    // 2a. Exact raw edge-edge intersection (catches crossing long edges even when endpoints are far apart)
+    for (let i = 0; i < rNA; i++) {
+      const bA = i * 8;
+      const aMinX = rebA[bA + 4] + px;
+      const aMaxX = rebA[bA + 5] + px;
+      if (aMaxX < rawBx1 || aMinX > rawBx2) continue;
+      const aMinY = rebA[bA + 6] + py;
+      const aMaxY = rebA[bA + 7] + py;
+      if (aMaxY < rawBy1 || aMinY > rawBy2) continue;
+      const a1x = rebA[bA] + px, a1y = rebA[bA + 1] + py;
+      const a2x = rebA[bA + 2] + px, a2y = rebA[bA + 3] + py;
+      for (let j = 0; j < rNB; j++) {
+        const bB = j * 8;
+        const bMinX = rebB[bB + 4] + candX;
+        const bMaxX = rebB[bB + 5] + candX;
+        if (bMaxX < aMinX || bMinX > aMaxX) continue;
+        const bMinY = rebB[bB + 6] + candY;
+        const bMaxY = rebB[bB + 7] + candY;
+        if (bMaxY < aMinY || bMinY > aMaxY) continue;
+        if (
+          segmentsIntersectCoords(
+            a1x,
+            a1y,
+            a2x,
+            a2y,
+            rebB[bB] + candX,
+            rebB[bB + 1] + candY,
+            rebB[bB + 2] + candX,
+            rebB[bB + 3] + candY
+          )
+        ) {
+          return true;
+        }
+      }
+    }
+
+    // 2b. Exact Euclidean vertex-to-edge clearance < effectiveGap
+    for (let i = 0; i < rNA; i++) {
+      const bA = i * 8;
+      const eMinX = rebA[bA + 4] + px - clrRadius;
+      const eMaxX = rebA[bA + 5] + px + clrRadius;
+      if (rawBx2 < eMinX || rawBx1 > eMaxX) continue;
+      const eMinY = rebA[bA + 6] + py - clrRadius;
+      const eMaxY = rebA[bA + 7] + py + clrRadius;
+      if (rawBy2 < eMinY || rawBy1 > eMaxY) continue;
+
+      const a1x = rebA[bA] + px, a1y = rebA[bA + 1] + py;
+      const a2x = rebA[bA + 2] + px, a2y = rebA[bA + 3] + py;
+
+      for (let j = 0; j < rNB; j++) {
+        const bx = rawB[j].x + candX;
+        if (bx < eMinX || bx > eMaxX) continue;
+        const by = rawB[j].y + candY;
+        if (by < eMinY || by > eMaxY) continue;
+        if (pointToSegmentDistSq(bx, by, a1x, a1y, a2x, a2y) < minClearSq) {
+          return true;
+        }
+      }
+    }
+    for (let j = 0; j < rNB; j++) {
+      const bB = j * 8;
+      const eMinX = rebB[bB + 4] + candX - clrRadius;
+      const eMaxX = rebB[bB + 5] + candX + clrRadius;
+      if (rawAx2 < eMinX || rawAx1 > eMaxX) continue;
+      const eMinY = rebB[bB + 6] + candY - clrRadius;
+      const eMaxY = rebB[bB + 7] + candY + clrRadius;
+      if (rawAy2 < eMinY || rawAy1 > eMaxY) continue;
+
+      const b1x = rebB[bB] + candX, b1y = rebB[bB + 1] + candY;
+      const b2x = rebB[bB + 2] + candX, b2y = rebB[bB + 3] + candY;
+
+      for (let i = 0; i < rNA; i++) {
+        const ax = rawA[i].x;
+        if (ax < eMinX || ax > eMaxX) continue;
+        const ay = rawA[i].y;
+        if (ay < eMinY || ay > eMaxY) continue;
+        if (pointToSegmentDistSq(ax, ay, b1x, b1y, b2x, b2y) < minClearSq) {
+          return true;
+        }
+      }
+    }
+
+    // 2c. Full unstrided raw vertex containment check (catches any narrow stick or star tip inside another polygon)
+    for (let j = 0; j < rNB; j++) {
+      const bx = rawB[j].x + candX;
+      const by = rawB[j].y + candY;
+      if (bx >= rawAx1 && bx <= rawAx2 && by >= rawAy1 && by <= rawAy2) {
+        if (pointInPolygonOffset(bx, by, rawA, 0, 0)) return true;
+      }
+    }
+    for (let i = 0; i < rNA; i++) {
+      const ax = rawA[i].x;
+      const ay = rawA[i].y;
+      if (ax >= rawBx1 && ax <= rawBx2 && ay >= rawBy1 && ay <= rawBy2) {
+        if (pointInPolygonOffset(ax, ay, rawB, candX, candY)) return true;
+      }
+    }
+  }
+
+  // 3. Inflated polygon center & full vertex containment check
+  if (pointInPolygonOffset(candX + candW * 0.5, candY + candH * 0.5, polyA, 0, 0)) {
+    return true;
+  }
+  if (pointInPolygonOffset(placedItem.x + placedItem.w * 0.5, placedItem.y + placedItem.h * 0.5, candPoly, candX, candY)) {
+    return true;
+  }
+  for (let j = 0; j < nB; j++) {
+    if (pointInPolygonOffset(candPoly[j].x + candX, candPoly[j].y + candY, polyA, 0, 0)) {
+      return true;
+    }
+  }
+  for (let i = 0; i < nA; i++) {
+    if (pointInPolygonOffset(polyA[i].x, polyA[i].y, candPoly, candX, candY)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Computes shared contact perimeter between candidate box and already placed items/walls
+ */
+function computeContactPerimeter(placedOnSheet, x, y, w, h, usableW, usableH) {
+  let contact = 0;
+  const tol = 1.8;
+  if (x <= tol) contact += h * 0.95;
+  if (y <= tol) contact += w * 0.95;
+
+  for (let i = 0; i < placedOnSheet.length; i++) {
+    const p = placedOnSheet[i];
+    const ovX = Math.min(x + w, p.x + p.w) - Math.max(x, p.x);
+    const ovY = Math.min(y + h, p.y + p.h) - Math.max(y, p.y);
+    if (ovX > tol && ovY > tol) {
+      contact += Math.max(ovX, ovY) * 1.35 + ((ovX * ovY) / Math.max(1, Math.min(w, h))) * 1.95;
+    } else {
+      if (Math.abs(x - (p.x + p.w)) <= tol || Math.abs(x + w - p.x) <= tol) {
+        if (ovY > 0) contact += ovY;
+      }
+      if (Math.abs(y - (p.y + p.h)) <= tol || Math.abs(y + h - p.y) <= tol) {
+        if (ovX > 0) contact += ovX;
+      }
+    }
+  }
+  return contact;
+}
+
+/**
+ * Deduplicates candidate rotation angles for symmetric shapes (squares = 1 angle, rectangles = 2 angles)
+ * to avoid 2x-4x redundant NFP collision evaluations.
+ */
+function resolveUniqueCandidateAngles(part, primaryAngle, allowRotation90) {
+  if (!allowRotation90) return [primaryAngle];
+  const normPrimary = ((Math.round(primaryAngle) % 360) + 360) % 360;
+  const flippedAngle = (normPrimary + 180) % 360;
+  const isRect = part.polygon && part.polygon.length === 4;
+  if (isRect) {
+    if (Math.abs(part.width - part.height) < 0.15) {
+      return [0];
+    }
+    return [normPrimary % 180, (normPrimary + 90) % 180];
+  }
+  const maxDim = Math.max(part.width || 0, part.height || 0);
+  const fillRatio = part.area / Math.max(1, (part.width || 1) * (part.height || 1));
+  const isSmallConcavePick =
+    Boolean(part.isTopper) && fillRatio < 0.72 && (part.area < 4800 || maxDim <= 105);
+  if (isSmallConcavePick) {
+    const ordered = [
+      normPrimary,
+      flippedAngle,
+      (normPrimary + 90) % 360,
+      (normPrimary + 270) % 360,
+      45,
+      135,
+      225,
+      315,
+    ];
+    const uniq = [];
+    for (let i = 0; i < ordered.length; i++) {
+      const a = ordered[i];
+      if (!uniq.includes(a)) uniq.push(a);
+    }
+    return uniq;
+  }
+  // Right-triangles, L-brackets, toppers & irregular low-fill shapes prioritize 180° complement pairing first!
+  if (part.isTopper || fillRatio < 0.78) {
+    return [normPrimary, flippedAngle, (normPrimary + 90) % 360, (normPrimary + 270) % 360];
+  }
+  return [normPrimary, (normPrimary + 90) % 360, flippedAngle, (normPrimary + 270) % 360];
+}
+
+/**
+ * Evaluates a single Chromosome using NFP Orbital Candidate Generation + Bottom-Left Fill (BLF)
+ */
+function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
+  const seq = chromosome.sequence;
+  const rots = chromosome.rotations;
+  const chromKey = seq.join(",") + "|" + rots.join(",");
+  if (evalCache && evalCache.has(chromKey)) {
+    return evalCache.get(chromKey);
+  }
+
+  const sheetWidth = config.sheetWidth;
+  const sheetHeight = config.sheetHeight;
+  const sheetMargin = config.sheetMargin;
+  const partSpacing = config.partSpacing;
+  const prioritizeCompactness = config.prioritizeCompactness;
+  const compactFirstWeight = Math.max(
+    1.0,
+    Number(config.compactFirstWeightModifier) || (prioritizeCompactness ? 2.85 : 1.75)
+  );
+
+  const usableW = Math.max(20, sheetWidth - sheetMargin * 2);
+  const usableH = Math.max(20, sheetHeight - sheetMargin * 2);
+  const sheetGapMm = 40;
+
+  const sheets = [[]];
+  const placements = [];
+  let partsAreaMm2 = 0;
+  let totalContactPerimeterMm = 0;
+  let maxUsedX = 0;
+  let maxUsedY = 0;
+  let gravityMomentSum = 0;
+
+  for (let sIdx = 0; sIdx < seq.length; sIdx++) {
+    const partIdx = seq[sIdx];
+    const part = parts[partIdx];
+    const rawAngle = config.allowRotation90 ? (rots[partIdx] || 0) : 0;
+    const partFill = part.area / Math.max(1, (part.width || 1) * (part.height || 1));
+    const isSmallFiller = part.area < 4800 || (Boolean(part.isTopper) && Math.max(part.width || 0, part.height || 0) <= 105);
+    const isSmallConcaveTopper =
+      Boolean(part.isTopper) && partFill < 0.72 && (part.area < 4800 || Math.max(part.width || 0, part.height || 0) <= 105);
+    const primaryAngle = !config.allowRotation90
+      ? 0
+      : isSmallConcaveTopper
+        ? (Math.round(rawAngle / 45) * 45 + 360) % 360
+        : (Math.round(rawAngle / 90) * 90 + 360) % 360;
+    const candidateAngles = resolveUniqueCandidateAngles(part, primaryAngle, config.allowRotation90);
+
+    let bestSheetIdx = -1;
+    let bestX = 0;
+    let bestY = 0;
+    let bestScore = Infinity;
+    let bestContact = 0;
+    let bestAngle = primaryAngle;
+    let bestGeom = null;
+    let bestNestedParentIdx = -1;
+
+    for (let aIdx = 0; aIdx < candidateAngles.length; aIdx++) {
+      const angle = candidateAngles[aIdx];
+      const cacheKey = partIdx + "_" + angle;
+      let geom = geoCache.get(cacheKey);
+      if (!geom) {
+        geom = rotateAndNormalizePolygon(part.polygon, angle, partSpacing, part.holes);
+        geoCache.set(cacheKey, geom);
+      }
+
+      const reqW = geom.width;
+      const reqH = geom.height;
+
+      for (let shIdx = 0; shIdx < sheets.length; shIdx++) {
+        const placedOnSheet = sheets[shIdx];
+        if (reqW > usableW || reqH > usableH) continue;
+
+        let sheetMaxX = 0;
+        let sheetMaxY = 0;
+        let hasPlacedConcave = false;
+        for (let p = 0; p < placedOnSheet.length; p++) {
+          const px2 = placedOnSheet[p].x + placedOnSheet[p].w;
+          const py2 = placedOnSheet[p].y + placedOnSheet[p].h;
+          if (px2 > sheetMaxX) sheetMaxX = px2;
+          if (py2 > sheetMaxY) sheetMaxY = py2;
+          if (!placedOnSheet[p].isAxisAlignedRect) hasPlacedConcave = true;
+        }
+
+        // TIER 1 (Deepnest IFP Hole Nesting): Try placing INSIDE any empty interior cutout hole first!
+        // Zero extra sheet footprint — e.g. small picks/tags inside TissueBox oval, Hoop D-shapes, or Frame windows!
+        if (placedOnSheet.length > 0 && reqW < usableW * 0.5 && reqH < usableH * 0.5) {
+          for (let pIdx = 0; pIdx < placedOnSheet.length; pIdx++) {
+            const parent = placedOnSheet[pIdx];
+            if (!parent.worldHoles || parent.worldHoles.length === 0) continue;
+            for (let hIdx = 0; hIdx < parent.worldHoles.length; hIdx++) {
+              const hw = parent.worldHoles[hIdx];
+              if (reqW + partSpacing > hw.maxX - hw.minX || reqH + partSpacing > hw.maxY - hw.minY) continue;
+              const holePad = partSpacing * 0.5;
+              const hx0 = hw.minX + holePad;
+              const hy0 = hw.minY + holePad;
+              const hxMax = hw.maxX - holePad - reqW;
+              const hyMax = hw.maxY - holePad - reqH;
+              if (hxMax < hx0 - 1.0 || hyMax < hy0 - 1.0) continue;
+              const hSpanX = hw.maxX - hw.minX;
+              const hSpanY = hw.maxY - hw.minY;
+              const hCx = (hx0 + Math.max(hx0, hxMax)) * 0.5;
+              const hCy = (hy0 + Math.max(hy0, hyMax)) * 0.5;
+              const isWideMultiSlotHole = hSpanX > reqW * 1.85 || hSpanY > reqH * 1.85;
+              const centerProbes = [
+                { x: hCx, y: hCy },
+                { x: (hx0 + hCx) * 0.5, y: hCy },
+                { x: (hCx + Math.max(hx0, hxMax)) * 0.5, y: hCy },
+                { x: hCx, y: (hy0 + hCy) * 0.5 },
+                { x: hCx, y: (hCy + Math.max(hy0, hyMax)) * 0.5 },
+              ];
+              const gridProbes = [];
+              const stepX = Math.max(8, reqW * (isWideMultiSlotHole ? 0.28 : 0.45));
+              const stepY = Math.max(8, reqH * (isWideMultiSlotHole ? 0.28 : 0.45));
+              for (let hy = hy0; hy <= Math.max(hy0, hyMax) + 0.1; hy += stepY) {
+                for (let hx = hx0; hx <= Math.max(hx0, hxMax) + 0.1; hx += stepX) {
+                  gridProbes.push({
+                    x: Math.min(hx, Math.max(hx0, hxMax)),
+                    y: Math.min(hy, Math.max(hy0, hyMax)),
+                  });
+                }
+              }
+              const holeCandidates = isWideMultiSlotHole
+                ? [...gridProbes, ...centerProbes]
+                : [...centerProbes, ...gridProbes];
+              for (let hc = 0; hc < holeCandidates.length; hc++) {
+                const tx = holeCandidates[hc].x;
+                const ty = holeCandidates[hc].y;
+                if (!fitsStrictlyInsideHole(hw, tx, ty, geom)) continue;
+                let hitOther = false;
+                for (let q = 0; q < placedOnSheet.length; q++) {
+                  if (q === pIdx) continue;
+                  if (polygonsCollide(placedOnSheet[q], tx, ty, reqW, reqH, geom)) {
+                    hitOther = true;
+                    break;
+                  }
+                }
+                if (hitOther) continue;
+                const holeScore = -1e8 + ty * 2 + tx;
+                if (holeScore < bestScore) {
+                  bestScore = holeScore;
+                  bestSheetIdx = shIdx;
+                  bestX = tx;
+                  bestY = ty;
+                  bestContact = reqW + reqH;
+                  bestAngle = angle;
+                  bestGeom = geom;
+                  bestNestedParentIdx = pIdx;
+                }
+                break;
+              }
+              if (bestNestedParentIdx !== -1) break;
+            }
+            if (bestNestedParentIdx !== -1) break;
+          }
+          if (bestNestedParentIdx !== -1) break;
+        }
+
+        const candPoints = [];
+        const seenAnchors = new Set();
+        const isSmallOrMedium = part.area < 28000 || Math.max(reqW, reqH) <= 220;
+        const isHighFillBoxPanel = !part.isTopper && (geom.fillRatio || 1) >= 0.86;
+        const maxAnchors = isHighFillBoxPanel
+          ? Math.min(96, Math.max(48, 36 + placedOnSheet.length * 4))
+          : hasPlacedConcave || !geom.isAxisAlignedRect
+            ? (isSmallFiller ? 200 : Math.max(156, 88 + placedOnSheet.length * 4))
+            : 72;
+        const pushCand = (ax, ay, limit = maxAnchors) => {
+          if (candPoints.length >= limit) return;
+          if (ax < -1e-4 || ay < -1e-4 || ax + reqW > usableW + 1e-4 || ay + reqH > usableH + 1e-4) return;
+          const key = (Math.round(ax) << 16) ^ Math.round(ay);
+          if (seenAnchors.has(key)) return;
+          seenAnchors.add(key);
+          candPoints.push({ x: ax, y: ay });
+        };
+
+        // TIER 0 (Guaranteed Outer-Box Anchors for EVERY placed part so no interior bay is ever starved!)
+        pushCand(0, 0);
+        if (placedOnSheet.length > 0) {
+          pushCand(sheetMaxX, 0);
+          pushCand(0, sheetMaxY);
+        }
+        // Push primary right/bottom corners of all top-level placed parts FIRST
+        for (let i = 0; i < placedOnSheet.length; i++) {
+          const pl = placedOnSheet[i];
+          if (pl.nestedInParentIdx >= 0) continue;
+          pushCand(pl.x + pl.w, pl.y);
+          pushCand(pl.x, pl.y + pl.h);
+          pushCand(pl.x + pl.w - reqW, pl.y + pl.h);
+          pushCand(pl.x + pl.w, pl.y + pl.h - reqH);
+        }
+        for (let i = 0; i < placedOnSheet.length; i++) {
+          const pl = placedOnSheet[i];
+          if (pl.nestedInParentIdx >= 0) continue;
+          pushCand(pl.x + pl.w, 0);
+          pushCand(0, pl.y + pl.h);
+        }
+
+        // TIER 2 (SVGNest Concave Pocket & Stick-Corridor Anchors — FOR ALL SHAPES including box panels!)
+        if (hasPlacedConcave && placedOnSheet.length > 0) {
+          const interiorLimit = Math.max(candPoints.length + 48, maxAnchors - 28);
+          for (let i = 0; i < placedOnSheet.length; i++) {
+            if (candPoints.length >= interiorLimit) break;
+            const pl = placedOnSheet[i];
+            if (pl.nestedInParentIdx >= 0 || pl.isAxisAlignedRect) continue;
+
+            // Left & right stick corridors (both top-left and right-edge aligned so panels & picks fit tight!)
+            pushCand(pl.x + 2, pl.y + pl.h * 0.62, interiorLimit);
+            pushCand(pl.x + pl.w - reqW - 2, pl.y + pl.h * 0.62, interiorLimit);
+            pushCand(pl.x + 2, pl.y + pl.h - reqH, interiorLimit);
+            pushCand(pl.x + pl.w - reqW - 2, pl.y + pl.h - reqH, interiorLimit);
+            pushCand(pl.x + pl.w * 0.08, pl.y + pl.h * 0.54, interiorLimit);
+            pushCand(pl.x + pl.w * 0.58, pl.y + pl.h * 0.54, interiorLimit);
+            pushCand(pl.x + pl.w * 0.20, pl.y + pl.h * 0.08, interiorLimit);
+            pushCand(pl.x + pl.w * 0.56, pl.y + pl.h * 0.08, interiorLimit);
+            // Opposite-orientation head-to-toe slot
+            pushCand(pl.x + pl.w * 0.5 - reqW * 0.5, pl.y + pl.h * 0.60, interiorLimit);
+            pushCand(pl.x + pl.w * 0.5 - reqW * 0.5, pl.y + pl.h * 0.36 - reqH * 0.4, interiorLimit);
+
+            // TIER 3 (Deepnest Diagonal Hypotenuse / Slanted Edge-Mating Anchors for triangles & wedges!)
+            if (pl.fillRatio < 0.78 && pl.rawWorldPoly && pl.rawWorldPoly.length >= 3) {
+              const rwp = pl.rawWorldPoly;
+              const edgeCount = rwp.length;
+              const eStep = Math.max(1, Math.floor(edgeCount / 10));
+              for (let e = 0; e < edgeCount && candPoints.length < interiorLimit; e += eStep) {
+                const a = rwp[e];
+                const b = rwp[(e + 1) % edgeCount];
+                const dx = b.x - a.x;
+                const dy = b.y - a.y;
+                if (Math.abs(dx) > 6 && Math.abs(dy) > 6) {
+                  const fracs = [0.25, 0.5, 0.75];
+                  for (let f = 0; f < fracs.length; f++) {
+                    const mx = a.x + dx * fracs[f];
+                    const my = a.y + dy * fracs[f];
+                    pushCand(mx, my, interiorLimit);
+                    pushCand(mx - reqW, my, interiorLimit);
+                    pushCand(mx, my - reqH, interiorLimit);
+                    pushCand(mx - reqW, my - reqH, interiorLimit);
+                  }
+                }
+              }
+            }
+          }
+
+          // TIER 4 (Adaptive Fine Interior Void Grid for ALL small/medium items inside existing cluster BBox!)
+          if (isSmallOrMedium && sheetMaxX > reqW + 4 && sheetMaxY > reqH + 4 && candPoints.length < interiorLimit) {
+            const maxGx = Math.min(sheetMaxX - reqW, usableW - reqW);
+            const maxGy = Math.min(sheetMaxY - reqH, usableH - reqH);
+            const cols = Math.min(isSmallFiller ? 10 : 7, Math.max(2, Math.floor(maxGx / Math.max(18, reqW * 0.55))));
+            const rows = Math.min(isSmallFiller ? 8 : 6, Math.max(2, Math.floor(maxGy / Math.max(18, reqH * 0.55))));
+            const sxStep = maxGx / Math.max(1, cols);
+            const syStep = maxGy / Math.max(1, rows);
+            for (let r = 0; r <= rows && candPoints.length < interiorLimit; r++) {
+              for (let col = 0; col <= cols && candPoints.length < interiorLimit; col++) {
+                pushCand(col * sxStep, r * syStep, interiorLimit);
+              }
+            }
+          }
+
+          // Concave vertex orbital anchors (fills remaining budget)
+          for (let i = 0; i < placedOnSheet.length && candPoints.length < maxAnchors; i++) {
+            const pl = placedOnSheet[i];
+            if (pl.nestedInParentIdx >= 0 || pl.isAxisAlignedRect) continue;
+            const wp = pl.worldPoly;
+            const step = Math.max(1, Math.floor(wp.length / 8));
+            for (let v = 0; v < wp.length && candPoints.length < maxAnchors; v += step) {
+              const vx = wp[v].x;
+              const vy = wp[v].y;
+              pushCand(vx, vy);
+              pushCand(vx, pl.y);
+              pushCand(vx - reqW, vy);
+              pushCand(vx, vy - reqH);
+              pushCand(vx - reqW, vy - reqH);
+            }
+          }
+        }
+
+        for (let c = 0; c < candPoints.length; c++) {
+          let cx = candPoints[c].x;
+          let cy = candPoints[c].y;
+
+          let collides = false;
+          for (let p = 0; p < placedOnSheet.length; p++) {
+            if (polygonsCollide(placedOnSheet[p], cx, cy, reqW, reqH, geom)) {
+              collides = true;
+              break;
+            }
+          }
+          if (collides) continue;
+
+          // Pre-scoring diagonal + orthogonal tuck slide so concave & triangle pieces settle deep into pockets!
+          if (placedOnSheet.length > 0 && (hasPlacedConcave || !geom.isAxisAlignedRect) && (cx > 4.0 || cy > 4.0)) {
+            const st = 5.0;
+            while (cx - st >= 0 && cy - st >= 0) {
+              const tx = cx - st;
+              const ty = cy - st;
+              let hit = false;
+              for (let p = 0; p < placedOnSheet.length; p++) {
+                if (polygonsCollide(placedOnSheet[p], tx, ty, reqW, reqH, geom)) {
+                  hit = true;
+                  break;
+                }
+              }
+              if (hit) break;
+              cx = tx;
+              cy = ty;
+            }
+            while (cx - st >= 0) {
+              const tx = cx - st;
+              let hit = false;
+              for (let p = 0; p < placedOnSheet.length; p++) {
+                if (polygonsCollide(placedOnSheet[p], tx, cy, reqW, reqH, geom)) {
+                  hit = true;
+                  break;
+                }
+              }
+              if (hit) break;
+              cx = tx;
+            }
+            while (cy - st >= 0) {
+              const ty = cy - st;
+              let hit = false;
+              for (let p = 0; p < placedOnSheet.length; p++) {
+                if (polygonsCollide(placedOnSheet[p], cx, ty, reqW, reqH, geom)) {
+                  hit = true;
+                  break;
+                }
+              }
+              if (hit) break;
+              cy = ty;
+            }
+          }
+
+          const growsX = placedOnSheet.length > 0 ? Math.max(0, cx + reqW - sheetMaxX) : 0;
+          const growsY = placedOnSheet.length > 0 ? Math.max(0, cy + reqH - sheetMaxY) : 0;
+          const fitsInsideCluster = placedOnSheet.length > 0 && growsX <= 0.5 && growsY <= 0.5;
+          const zeroExpansionBonus = fitsInsideCluster
+            ? -(part.area * 1.1 + 6800 * compactFirstWeight)
+            : (growsX + growsY) * 20.0;
+
+          const curMaxX = cx + reqW > sheetMaxX ? cx + reqW : sheetMaxX;
+          const curMaxY = cy + reqH > sheetMaxY ? cy + reqH : sheetMaxY;
+
+          const contact = computeContactPerimeter(placedOnSheet, cx, cy, reqW, reqH, usableW, usableH);
+          const envelopeArea = curMaxX * curMaxY;
+          const radialDist = Math.hypot(cx + reqW * 0.5, cy + reqH * 0.5);
+
+          const tightGroupingScore =
+            (radialDist * 14.0 - contact * 26.0) * compactFirstWeight +
+            (cy * 2.2 + cx) +
+            zeroExpansionBonus;
+          const sheetAreaUsageScore = (envelopeArea * 0.36) / compactFirstWeight;
+          const posScore = tightGroupingScore + sheetAreaUsageScore;
+
+          if (posScore < bestScore) {
+            bestScore = posScore;
+            bestSheetIdx = shIdx;
+            bestX = Math.max(0, cx);
+            bestY = Math.max(0, cy);
+            bestContact = contact;
+            bestAngle = angle;
+            bestGeom = geom;
+            bestNestedParentIdx = -1;
+          }
+        }
+      }
+      if (bestNestedParentIdx !== -1) break;
+    }
+
+    if (!bestGeom) {
+      const cacheKey = partIdx + "_" + primaryAngle;
+      bestGeom = geoCache.get(cacheKey) || rotateAndNormalizePolygon(part.polygon, primaryAngle, partSpacing, part.holes);
+      geoCache.set(cacheKey, bestGeom);
+    }
+
+    const reqW = bestGeom.width;
+    const reqH = bestGeom.height;
+
+    if (bestSheetIdx === -1) {
+      bestSheetIdx = sheets.length;
+      sheets.push([]);
+      bestX = 0;
+      bestY = 0;
+      bestContact = reqW + reqH;
+    }
+
+    const placedOnTargetSheet = sheets[bestSheetIdx];
+    // Only run outer slide-tuck for non-hole-nested placements
+    if (bestNestedParentIdx === -1 && placedOnTargetSheet.length > 0 && (bestX > 0.25 || bestY > 0.25)) {
+      const slideSteps = bestGeom.isAxisAlignedRect ? [4.0, 1.0, 0.25] : [6.0, 2.0, 0.5, 0.25];
+      for (let sweep = 0; sweep < 2; sweep++) {
+        let movedSweep = false;
+        for (let s = 0; s < slideSteps.length; s++) {
+          const stepMm = slideSteps[s];
+          while (bestX - stepMm >= 0 && bestY - stepMm >= 0) {
+            const testX = bestX - stepMm;
+            const testY = bestY - stepMm;
+            let hit = false;
+            for (let p = 0; p < placedOnTargetSheet.length; p++) {
+              if (polygonsCollide(placedOnTargetSheet[p], testX, testY, reqW, reqH, bestGeom)) {
+                hit = true;
+                break;
+              }
+            }
+            if (hit) break;
+            bestX = testX;
+            bestY = testY;
+            movedSweep = true;
+          }
+          while (bestX - stepMm >= 0) {
+            const testX = bestX - stepMm;
+            let hit = false;
+            for (let p = 0; p < placedOnTargetSheet.length; p++) {
+              if (polygonsCollide(placedOnTargetSheet[p], testX, bestY, reqW, reqH, bestGeom)) {
+                hit = true;
+                break;
+              }
+            }
+            if (hit) break;
+            bestX = testX;
+            movedSweep = true;
+          }
+          while (bestY - stepMm >= 0) {
+            const testY = bestY - stepMm;
+            let hit = false;
+            for (let p = 0; p < placedOnTargetSheet.length; p++) {
+              if (polygonsCollide(placedOnTargetSheet[p], bestX, testY, reqW, reqH, bestGeom)) {
+                hit = true;
+                break;
+              }
+            }
+            if (hit) break;
+            bestY = testY;
+            movedSweep = true;
+          }
+        }
+        if (!movedSweep) break;
+      }
+      bestContact = computeContactPerimeter(
+        placedOnTargetSheet,
+        bestX,
+        bestY,
+        reqW,
+        reqH,
+        usableW,
+        usableH
+      );
+    }
+
+    const worldPoly = new Array(bestGeom.vertices.length);
+    for (let i = 0; i < bestGeom.vertices.length; i++) {
+      worldPoly[i] = {
+        x: bestGeom.vertices[i].x + bestX,
+        y: bestGeom.vertices[i].y + bestY
+      };
+    }
+
+    const rawWorldPoly = new Array(bestGeom.rawVertices.length);
+    for (let i = 0; i < bestGeom.rawVertices.length; i++) {
+      rawWorldPoly[i] = {
+        x: bestGeom.rawVertices[i].x + bestX,
+        y: bestGeom.rawVertices[i].y + bestY
+      };
+    }
+
+    const worldHoles = [];
+    if (bestGeom.holes && bestGeom.holes.length > 0) {
+      for (let hIdx = 0; hIdx < bestGeom.holes.length; hIdx++) {
+        const bh = bestGeom.holes[hIdx];
+        worldHoles.push({
+          poly: bh.poly.map((pt) => ({ x: pt.x + bestX, y: pt.y + bestY })),
+          minX: bh.minX + bestX,
+          minY: bh.minY + bestY,
+          maxX: bh.maxX + bestX,
+          maxY: bh.maxY + bestY
+        });
+      }
+    }
+
+    const placementRecordIdx = placements.length;
+    placedOnTargetSheet.push({
+      x: bestX,
+      y: bestY,
+      w: reqW,
+      h: reqH,
+      isAxisAlignedRect: bestGeom.isAxisAlignedRect,
+      fillRatio: bestGeom.fillRatio || 1,
+      edgeBounds: bestGeom.edgeBounds,
+      rawEdgeBounds: bestGeom.rawEdgeBounds,
+      worldPoly,
+      rawWorldPoly,
+      worldHoles,
+      geom: bestGeom,
+      nestedInParentIdx: bestNestedParentIdx,
+      placementRecordIdx
+    });
+
+    const sheetOffsetX = bestSheetIdx * (sheetWidth + sheetGapMm);
+    const pivotOffsetX = Number.isFinite(bestGeom.originOffsetX) ? bestGeom.originOffsetX : reqW * 0.5;
+    const pivotOffsetY = Number.isFinite(bestGeom.originOffsetY) ? bestGeom.originOffsetY : reqH * 0.5;
+    placements.push({
+      id: part.id,
+      originalIndex: part.originalIndex,
+      sheetIndex: bestSheetIdx,
+      xMm: sheetOffsetX + sheetMargin + bestX + pivotOffsetX,
+      yMm: sheetMargin + bestY + pivotOffsetY,
+      widthMm: bestGeom.rawWidth,
+      heightMm: bestGeom.rawHeight,
+      rotationDeg: ((bestAngle % 360) + 360) % 360,
+      signature: part.signature
+    });
+
+    partsAreaMm2 += part.area;
+    totalContactPerimeterMm += bestContact;
+  }
+
+  // SPARROW-STYLE GLOBAL POST-PLACEMENT COMPRESSION SWEEP:
+  // Tightens every top-level part diagonally/left/up after ALL parts are on the sheet,
+  // carrying any hole-nested children rigidly with their parent!
+  maxUsedX = 0;
+  maxUsedY = 0;
+  gravityMomentSum = 0;
+  totalContactPerimeterMm = 0;
+
+  for (let shIdx = 0; shIdx < sheets.length; shIdx++) {
+    const placedOnSheet = sheets[shIdx];
+    const kidsMap = new Map();
+    for (let i = 0; i < placedOnSheet.length; i++) {
+      const pIdx = placedOnSheet[i].nestedInParentIdx;
+      if (pIdx >= 0) {
+        if (!kidsMap.has(pIdx)) kidsMap.set(pIdx, []);
+        kidsMap.get(pIdx).push(i);
+      }
+    }
+    const shiftItemWithKids = (idx, dx, dy) => {
+      if (Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4) return;
+      const moveOne = (k) => {
+        const item = placedOnSheet[k];
+        item.x += dx;
+        item.y += dy;
+        for (let v = 0; v < item.worldPoly.length; v++) { item.worldPoly[v].x += dx; item.worldPoly[v].y += dy; }
+        for (let v = 0; v < item.rawWorldPoly.length; v++) { item.rawWorldPoly[v].x += dx; item.rawWorldPoly[v].y += dy; }
+        if (item.worldHoles) {
+          for (let h = 0; h < item.worldHoles.length; h++) {
+            const wh = item.worldHoles[h];
+            wh.minX += dx; wh.maxX += dx; wh.minY += dy; wh.maxY += dy;
+            for (let v = 0; v < wh.poly.length; v++) { wh.poly[v].x += dx; wh.poly[v].y += dy; }
+          }
+        }
+        const pr = placements[item.placementRecordIdx];
+        if (pr) { pr.xMm += dx; pr.yMm += dy; }
+      };
+      moveOne(idx);
+      const kids = kidsMap.get(idx);
+      if (kids) {
+        for (let c = 0; c < kids.length; c++) moveOne(kids[c]);
+      }
+    };
+
+    const canSlideItem = (idx, testX, testY) => {
+      const item = placedOnSheet[idx];
+      const kids = kidsMap.get(idx);
+      for (let q = 0; q < placedOnSheet.length; q++) {
+        if (q === idx) continue;
+        if (kids && kids.includes(q)) continue;
+        if (placedOnSheet[q].nestedInParentIdx >= 0) continue; // moves with its own parent
+        if (polygonsCollide(placedOnSheet[q], testX, testY, item.w, item.h, item.geom)) return false;
+      }
+      return true;
+    };
+
+    const compSteps = [6.0, 2.0, 0.5];
+    for (let sweep = 0; sweep < 2; sweep++) {
+      let movedAny = false;
+      const order = Array.from({ length: placedOnSheet.length }, (_, i) => i)
+        .filter((i) => placedOnSheet[i].nestedInParentIdx < 0)
+        .sort((a, b) => (sweep % 2 === 0 ? placedOnSheet[a].y - placedOnSheet[b].y : placedOnSheet[a].x - placedOnSheet[b].x));
+      for (let oi = 0; oi < order.length; oi++) {
+        const idx = order[oi];
+        const it = placedOnSheet[idx];
+        const origX = it.x, origY = it.y;
+        let nx = it.x, ny = it.y;
+        for (let s = 0; s < compSteps.length; s++) {
+          const st = compSteps[s];
+          while (nx - st >= 0 && ny - st >= 0 && canSlideItem(idx, nx - st, ny - st)) { nx -= st; ny -= st; }
+          while (nx - st >= 0 && canSlideItem(idx, nx - st, ny)) { nx -= st; }
+          while (ny - st >= 0 && canSlideItem(idx, nx, ny - st)) { ny -= st; }
+        }
+        if (nx < origX - 0.1 || ny < origY - 0.1) {
+          shiftItemWithKids(idx, nx - origX, ny - origY);
+          movedAny = true;
+        }
+      }
+      if (!movedAny) break;
+    }
+
+    for (let i = 0; i < placedOnSheet.length; i++) {
+      const it = placedOnSheet[i];
+      if (shIdx === 0) {
+        if (sheetMargin + it.x + it.w > maxUsedX) maxUsedX = sheetMargin + it.x + it.w;
+        if (sheetMargin + it.y + it.h > maxUsedY) maxUsedY = sheetMargin + it.y + it.h;
+      }
+      totalContactPerimeterMm += computeContactPerimeter(placedOnSheet, it.x, it.y, it.w, it.h, usableW, usableH);
+      gravityMomentSum += Math.hypot(it.x + it.w * 0.5, it.y + it.h * 0.5) * (it.w * it.h);
+    }
+  }
+
+  const sheetsUsed = sheets.length;
+  const totalSheetArea = sheetWidth * sheetHeight * sheetsUsed;
+  const usedBoxArea = Math.max(1, maxUsedX * maxUsedY * sheetsUsed);
+
+  const utilizationPercent = Number(Math.min(100, (partsAreaMm2 / Math.max(1, totalSheetArea)) * 100).toFixed(1));
+  const compactEfficiencyPercent = Number(Math.min(100, (partsAreaMm2 / usedBoxArea) * 100).toFixed(1));
+  const clusterBoundingBoxWasteRatio = Math.max(0, 1 - partsAreaMm2 / usedBoxArea);
+  const clusterBoundingBoxExcessRatio = Math.max(0, (usedBoxArea - partsAreaMm2) / Math.max(1, partsAreaMm2));
+  const clusterBoundingBoxPerimeter = 2 * (maxUsedX + maxUsedY);
+  const idealSquarePerimeter = 4 * Math.sqrt(Math.max(1, partsAreaMm2));
+  const clusterPerimeterExpansionRatio = clusterBoundingBoxPerimeter / Math.max(1, idealSquarePerimeter);
+  const totalSheetAreaUsageRatio = Math.max(0, (totalSheetArea - partsAreaMm2) / Math.max(1, totalSheetArea));
+  const gravityMomentNormalized = gravityMomentSum / Math.max(1, partsAreaMm2);
+
+  const cleanOffcutRatio = Math.max(
+    Math.max(0, sheetWidth - maxUsedX) * sheetHeight,
+    sheetWidth * Math.max(0, sheetHeight - maxUsedY)
+  ) / Math.max(1, sheetWidth * sheetHeight);
+  const clusterBoundingBoxReductionTerm =
+    (clusterBoundingBoxWasteRatio * 15000 +
+      clusterBoundingBoxExcessRatio * 4200 +
+      clusterPerimeterExpansionRatio * 850 +
+      gravityMomentNormalized * 3.8 -
+      cleanOffcutRatio * 2400 -
+      totalContactPerimeterMm * 1.55) *
+    compactFirstWeight;
+  const totalSheetAreaUsageTerm = (totalSheetAreaUsageRatio * 3600) / compactFirstWeight;
+  const fitness = sheetsUsed * 1e6 + clusterBoundingBoxReductionTerm + totalSheetAreaUsageTerm;
+
+  const result = {
+    fitness,
+    sheetsUsed,
+    placedCount: placements.length,
+    partsAreaMm2: Math.round(partsAreaMm2),
+    boundingBoxWidthMm: Math.round(maxUsedX),
+    boundingBoxHeightMm: Math.round(maxUsedY),
+    utilizationPercent,
+    compactEfficiencyPercent,
+    totalContactPerimeterMm: Math.round(totalContactPerimeterMm),
+    gravityMomentNormalized: Number(gravityMomentNormalized.toFixed(2)),
+    compactFirstWeightModifier: compactFirstWeight,
+    placements,
+    winningChromosome: {
+      sequence: seq.slice(),
+      rotations: rots.slice()
+    }
+  };
+
+  if (evalCache && evalCache.size < 1024) {
+    evalCache.set(chromKey, result);
+  }
+  return result;
+}
+
+/**
+ * Order Crossover (OX1) for permutation sequences + uniform gene crossover for rotations
+ */
+function crossoverChromosomes(parentA, parentB, numParts) {
+  if (numParts <= 2) {
+    return {
+      sequence: parentA.sequence.slice(),
+      rotations: parentB.rotations.slice()
+    };
+  }
+
+  const cut1 = Math.floor(Math.random() * (numParts - 1));
+  const cut2 = cut1 + 1 + Math.floor(Math.random() * (numParts - cut1 - 1));
+
+  const childSeq = new Array(numParts).fill(-1);
+  const inChild = new Uint8Array(numParts);
+
+  for (let i = cut1; i <= cut2; i++) {
+    const gene = parentA.sequence[i];
+    childSeq[i] = gene;
+    inChild[gene] = 1;
+  }
+
+  let writeIdx = (cut2 + 1) % numParts;
+  for (let i = 0; i < numParts; i++) {
+    const cand = parentB.sequence[(cut2 + 1 + i) % numParts];
+    if (!inChild[cand]) {
+      childSeq[writeIdx] = cand;
+      inChild[cand] = 1;
+      writeIdx = (writeIdx + 1) % numParts;
+    }
+  }
+
+  const childRots = new Array(numParts);
+  for (let i = 0; i < numParts; i++) {
+    childRots[i] = Math.random() < 0.5 ? parentA.rotations[i] : parentB.rotations[i];
+  }
+
+  return { sequence: childSeq, rotations: childRots };
+}
+
+/**
+ * Hybrid Adaptive Mutation + 2-Opt Sequence Inversion Operator
+ */
+function mutateChromosome(chrom, mutationRate, allowRotation90, parts) {
+  const n = chrom.sequence.length;
+  if (n > 1 && Math.random() < mutationRate) {
+    if (n >= 4 && Math.random() < 0.45) {
+      let i = Math.floor(Math.random() * (n - 1));
+      let j = i + 1 + Math.floor(Math.random() * (n - i - 1));
+      while (i < j) {
+        const tmp = chrom.sequence[i];
+        chrom.sequence[i] = chrom.sequence[j];
+        chrom.sequence[j] = tmp;
+        i++;
+        j--;
+      }
+    } else {
+      const i = Math.floor(Math.random() * n);
+      const j = Math.floor(Math.random() * n);
+      const tmp = chrom.sequence[i];
+      chrom.sequence[i] = chrom.sequence[j];
+      chrom.sequence[j] = tmp;
+    }
+  }
+
+  if (allowRotation90) {
+    const orthoAngles = [0, 90, 180, 270];
+    const diagAngles = [0, 45, 90, 135, 180, 225, 270, 315];
+    for (let i = 0; i < n; i++) {
+      if (Math.random() < mutationRate * 0.65) {
+        const pt = parts && parts[i];
+        const ptFill = pt ? pt.area / Math.max(1, (pt.width || 1) * (pt.height || 1)) : 1;
+        const isSmallConcave =
+          pt &&
+          pt.isTopper &&
+          ptFill < 0.72 &&
+          (pt.area < 4800 || Math.max(pt.width || 0, pt.height || 0) <= 105);
+        const pool = isSmallConcave ? diagAngles : orthoAngles;
+        chrom.rotations[i] = pool[Math.floor(Math.random() * pool.length)];
+      }
+    }
+  }
+}
+
+let persistentSessionKey = "";
+const persistentGeoCache = new Map();
+const persistentEvalCache = new Map();
+
+function ensurePersistentSessionCaches(req, parts) {
+  const sKey =
+    req.sessionKey ||
+    (parts.length +
+      "_" +
+      req.sheetWidth +
+      "x" +
+      req.sheetHeight +
+      "_" +
+      req.partSpacing +
+      "_" +
+      (parts[0] ? parts[0].signature : ""));
+  if (sKey !== persistentSessionKey) {
+    persistentSessionKey = sKey;
+    persistentGeoCache.clear();
+    persistentEvalCache.clear();
+
+    // Pre-warm all unique candidate rotation polygons once per session inside this worker thread
+    for (let pIdx = 0; pIdx < parts.length; pIdx++) {
+      const part = parts[pIdx];
+      const uniqueAngles = resolveUniqueCandidateAngles(part, 0, req.allowRotation90);
+      for (let a = 0; a < uniqueAngles.length; a++) {
+        const ang = uniqueAngles[a];
+        const cKey = pIdx + "_" + ang;
+        if (!persistentGeoCache.has(cKey)) {
+          persistentGeoCache.set(cKey, rotateAndNormalizePolygon(part.polygon, ang, req.partSpacing, part.holes));
+        }
+      }
+    }
+  }
+  return { geoCache: persistentGeoCache, evalCache: persistentEvalCache };
+}
+
+self.onmessage = function(e) {
+  const req = e.data;
+  const parts = req.parts || [];
+  const numParts = parts.length;
+
+  if (numParts === 0) {
+    self.postMessage({
+      type: req.mode === "EVALUATE_BATCH" ? "BATCH_COMPLETE" : "COMPLETE",
+      workerId: req.workerId,
+      batchId: req.batchId || 0,
+      evaluation: null,
+      eliteChromosomes: [],
+      evaluationsCount: 0,
+      cacheHits: 0
+    });
+    return;
+  }
+
+  const { geoCache, evalCache } = ensurePersistentSessionCaches(req, parts);
+
+  // Fast Work-Stealing Batch Evaluation Mode
+  if (req.mode === "EVALUATE_BATCH") {
+    const batchChroms = req.seedChromosomes || [];
+    const evaluatedBatch = [];
+    let batchBestEval = null;
+    let cacheHits = 0;
+    let evaluationsCount = 0;
+
+    for (let i = 0; i < batchChroms.length; i++) {
+      const ch = batchChroms[i];
+      const chromKey = ch.sequence.join(",") + "|" + ch.rotations.join(",");
+      if (evalCache.has(chromKey)) {
+        cacheHits++;
+      } else {
+        evaluationsCount++;
+      }
+      const ev = evaluateChromosomeNFP(ch, parts, req, geoCache, evalCache);
+      evaluatedBatch.push({
+        sequence: ch.sequence.slice(),
+        rotations: ch.rotations.slice(),
+        fitness: ev.fitness,
+        evaluation: ev
+      });
+      if (!batchBestEval || ev.fitness < batchBestEval.fitness) {
+        batchBestEval = ev;
+      }
+    }
+
+    evaluatedBatch.sort((a, b) => a.fitness - b.fitness);
+
+    // Perform an inline Elite 2-Opt / 90-Deg Hill-Climbing probe on the batch winner
+    if (evaluatedBatch.length > 0 && numParts > 0) {
+      const top = evaluatedBatch[0];
+      const probeSeq = top.sequence.slice();
+      const probeRots = top.rotations.slice();
+      const batchSeed = (req.batchId || 0) + (req.workerId || 0);
+      const idxA = batchSeed % numParts;
+      const idxB = (batchSeed * 3 + 1) % numParts;
+      if (req.allowRotation90) {
+        probeRots[idxA] = (probeRots[idxA] + 90) % 360;
+        if (idxB !== idxA) probeRots[idxB] = (probeRots[idxB] + 180) % 360;
+      }
+      if (numParts >= 3 && batchSeed % 2 === 1) {
+        const swapPos = batchSeed % (numParts - 1);
+        const tmp = probeSeq[swapPos];
+        probeSeq[swapPos] = probeSeq[swapPos + 1];
+        probeSeq[swapPos + 1] = tmp;
+      }
+      const probeChrom = { sequence: probeSeq, rotations: probeRots };
+      const probeKey = probeSeq.join(",") + "|" + probeRots.join(",");
+      if (evalCache.has(probeKey)) cacheHits++;
+      else evaluationsCount++;
+      const probeEval = evaluateChromosomeNFP(probeChrom, parts, req, geoCache, evalCache);
+      if (probeEval.fitness < top.fitness) {
+        evaluatedBatch.unshift({
+          sequence: probeSeq,
+          rotations: probeRots,
+          fitness: probeEval.fitness,
+          evaluation: probeEval
+        });
+        batchBestEval = probeEval;
+      }
+    }
+
+    let fitnessCostSum = 0;
+    let fitnessScoreSum = 0;
+    let maxFitnessScore = 0;
+    for (let i = 0; i < evaluatedBatch.length; i++) {
+      const fCost = evaluatedBatch[i].fitness;
+      fitnessCostSum += fCost;
+      const ev = evaluatedBatch[i].evaluation;
+      const normScore = Number(
+        (
+          (ev ? ev.compactEfficiencyPercent * 0.65 + ev.utilizationPercent * 0.35 : 50) +
+          Math.max(0, (1200000 - fCost) / 25000)
+        ).toFixed(2)
+      );
+      fitnessScoreSum += normScore;
+      if (normScore > maxFitnessScore) maxFitnessScore = normScore;
+    }
+
+    const count = Math.max(1, evaluatedBatch.length);
+    self.postMessage({
+      type: "BATCH_COMPLETE",
+      workerId: req.workerId,
+      batchId: req.batchId || 0,
+      generation: req.generations || 1,
+      evaluation: batchBestEval,
+      eliteChromosomes: evaluatedBatch.slice(0, 3),
+      evaluationsCount,
+      cacheHits,
+      bestFitness: batchBestEval ? Number(batchBestEval.fitness.toFixed(2)) : 0,
+      averageFitness: Number((fitnessCostSum / count).toFixed(2)),
+      maxFitnessScore,
+      averageFitnessScore: Number((fitnessScoreSum / count).toFixed(2)),
+      compactEfficiencyPercent: batchBestEval ? batchBestEval.compactEfficiencyPercent : 0,
+      utilizationPercent: batchBestEval ? batchBestEval.utilizationPercent : 0
+    });
+    return;
+  }
+
+  const popSize = Math.max(4, req.populationSize || 12);
+  const generations = Math.max(1, req.generations || 6);
+  const baseMutationRate = req.mutationRate || 0.22;
+
+  const population = [];
+  const seeds = req.seedChromosomes || [];
+
+  for (let i = 0; i < Math.min(popSize, seeds.length); i++) {
+    population.push({
+      sequence: seeds[i].sequence.slice(),
+      rotations: seeds[i].rotations.slice()
+    });
+  }
+
+  const angles = [0, 90, 180, 270];
+  while (population.length < popSize) {
+    const baseSeq = Array.from({ length: numParts }, (_, idx) => idx);
+    baseSeq.sort((a, b) => (parts[b].area * (0.75 + Math.random() * 0.5)) - (parts[a].area * (0.75 + Math.random() * 0.5)));
+    const rots = Array.from({ length: numParts }, () =>
+      req.allowRotation90 ? angles[Math.floor(Math.random() * angles.length)] : 0
+    );
+    population.push({ sequence: baseSeq, rotations: rots });
+  }
+
+  let globalBestEval = null;
+  let prevBestFitness = Infinity;
+  let stagnantGens = 0;
+
+  for (let gen = 0; gen < generations; gen++) {
+    for (let i = 0; i < population.length; i++) {
+      const indiv = population[i];
+      if (!indiv.evaluation) {
+        indiv.evaluation = evaluateChromosomeNFP(indiv, parts, req, geoCache, evalCache);
+        indiv.fitness = indiv.evaluation.fitness;
+      }
+      if (!globalBestEval || indiv.evaluation.fitness < globalBestEval.fitness) {
+        globalBestEval = indiv.evaluation;
+      }
+    }
+
+    population.sort((a, b) => a.fitness - b.fitness);
+
+    // Elite Local Search Hill-Climbing Probe: flip 90-deg orientation or swap adjacent sequence genes on the elite winner
+    if (numParts > 0) {
+      const elite = population[0];
+      const probeSeq = elite.sequence.slice();
+      const probeRots = elite.rotations.slice();
+      const idxA = (gen + req.workerId) % numParts;
+      const idxB = (gen * 3 + req.workerId + 1) % numParts;
+      if (req.allowRotation90) {
+        probeRots[idxA] = (probeRots[idxA] + 90) % 180;
+        if (idxB !== idxA) probeRots[idxB] = (probeRots[idxB] + 90) % 180;
+      }
+      if (numParts >= 3 && gen % 2 === 1) {
+        const swapPos = (gen + req.workerId) % (numParts - 1);
+        const tmp = probeSeq[swapPos];
+        probeSeq[swapPos] = probeSeq[swapPos + 1];
+        probeSeq[swapPos + 1] = tmp;
+      }
+      const probeChrom = { sequence: probeSeq, rotations: probeRots };
+      const probeEval = evaluateChromosomeNFP(probeChrom, parts, req, geoCache, evalCache);
+      if (probeEval.fitness < elite.fitness) {
+        probeChrom.evaluation = probeEval;
+        probeChrom.fitness = probeEval.fitness;
+        population[0] = probeChrom;
+        if (probeEval.fitness < globalBestEval.fitness) {
+          globalBestEval = probeEval;
+        }
+      }
+    }
+
+    if (prevBestFitness - globalBestEval.fitness < 0.05) {
+      stagnantGens++;
+    } else {
+      stagnantGens = 0;
+    }
+    prevBestFitness = globalBestEval.fitness;
+
+    let fitnessCostSum = 0;
+    let fitnessScoreSum = 0;
+    let maxFitnessScore = 0;
+    for (let i = 0; i < population.length; i++) {
+      const fCost = population[i].fitness;
+      fitnessCostSum += fCost;
+      const ev = population[i].evaluation;
+      const normScore = Number(
+        (
+          (ev ? ev.compactEfficiencyPercent * 0.65 + ev.utilizationPercent * 0.35 : 50) +
+          Math.max(0, (1200000 - fCost) / 25000)
+        ).toFixed(2)
+      );
+      fitnessScoreSum += normScore;
+      if (normScore > maxFitnessScore) maxFitnessScore = normScore;
+    }
+    const averageFitness = Number((fitnessCostSum / Math.max(1, population.length)).toFixed(2));
+    const averageFitnessScore = Number((fitnessScoreSum / Math.max(1, population.length)).toFixed(2));
+    const convergenceGap = Math.abs(maxFitnessScore - averageFitnessScore);
+
+    self.postMessage({
+      type: "PROGRESS",
+      workerId: req.workerId,
+      generation: gen + 1,
+      totalGenerations: generations,
+      bestFitness: Number(globalBestEval.fitness.toFixed(2)),
+      averageFitness: averageFitness,
+      maxFitnessScore: maxFitnessScore,
+      averageFitnessScore: averageFitnessScore,
+      compactEfficiencyPercent: globalBestEval.compactEfficiencyPercent,
+      utilizationPercent: globalBestEval.utilizationPercent
+    });
+
+    // Early termination when convergence reaches near-optimal compact packing or stagnates
+    if (
+      gen === generations - 1 ||
+      (gen >= 1 && globalBestEval.compactEfficiencyPercent >= 96.5) ||
+      (gen >= 2 && stagnantGens >= 2)
+    ) {
+      break;
+    }
+
+    const dynamicMutationRate =
+      convergenceGap < 1.25 ? Math.min(0.55, baseMutationRate * 1.65) : baseMutationRate;
+
+    const nextGen = [population[0]];
+    if (population.length > 1) nextGen.push(population[1]);
+
+    const selectTournamentParent = () => {
+      let bestIdx = Math.floor(Math.random() * population.length);
+      for (let t = 0; t < 2; t++) {
+        const candIdx = Math.floor(Math.random() * population.length);
+        if (candIdx < bestIdx) bestIdx = candIdx;
+      }
+      return population[bestIdx];
+    };
+
+    while (nextGen.length < popSize) {
+      const p1 = selectTournamentParent();
+      const p2 = selectTournamentParent();
+      const child = crossoverChromosomes(p1, p2, numParts);
+      mutateChromosome(child, dynamicMutationRate, req.allowRotation90, parts);
+      nextGen.push(child);
+    }
+
+    population.length = 0;
+    for (let i = 0; i < nextGen.length; i++) population.push(nextGen[i]);
+  }
+
+  self.postMessage({
+    type: "COMPLETE",
+    workerId: req.workerId,
+    evaluation: globalBestEval
+  });
+};
+`;
+
+interface PooledNestingWorker {
+  id: number;
+  worker: Worker;
+  url: string;
+  busy: boolean;
+}
+
+let sharedWorkerBlobUrl: string | null = null;
+const warmWorkerPool: PooledNestingWorker[] = [];
+let nextWorkerIdCounter = 0;
+
+function getSharedWorkerBlobUrl(): string {
+  if (!sharedWorkerBlobUrl) {
+    const blob = new Blob([NESTING_WORKER_SOURCE], { type: 'application/javascript' });
+    sharedWorkerBlobUrl = URL.createObjectURL(blob);
+  }
+  return sharedWorkerBlobUrl;
+}
+
+/**
+ * Pre-warms idle Nesting Web Workers across available CPU cores in the background so that
+ * "Auto Nest" starts with zero OS thread spawn latency across all islands.
+ */
+export function prewarmNestingWorkerPool(targetCount?: number): void {
+  if (typeof Worker === 'undefined') return;
+  try {
+    const detectedCores =
+      typeof navigator !== 'undefined' && navigator.hardwareConcurrency
+        ? navigator.hardwareConcurrency
+        : 4;
+    const desired = targetCount ?? Math.max(2, Math.min(6, detectedCores));
+    const url = getSharedWorkerBlobUrl();
+    while (warmWorkerPool.length < desired) {
+      const worker = new Worker(url);
+      warmWorkerPool.push({
+        id: nextWorkerIdCounter++,
+        worker,
+        url,
+        busy: false,
+      });
+    }
+  } catch {
+    // Ignore worker pre-warm errors in restricted environments
+  }
+}
+
+if (typeof window !== 'undefined' && typeof Worker !== 'undefined') {
+  const scheduleWarmup =
+    typeof (window as any).requestIdleCallback === 'function'
+      ? (cb: () => void) => (window as any).requestIdleCallback(cb, { timeout: 250 })
+      : (cb: () => void) => window.setTimeout(cb, 120);
+  scheduleWarmup(() => {
+    prewarmNestingWorkerPool();
+  });
+}
+
+/**
+ * Acquires a warm Nesting Web Worker from the persistent multi-core pool (or spawns one if needed).
+ * Eliminates ~80ms OS worker thread creation latency on subsequent runs while supporting instant abort termination.
+ */
+export function createNestingWorkerInstance(): {
+  worker: Worker;
+  workerId: number;
+  revoke: (forceTerminate?: boolean) => void;
+} {
+  let pooled = warmWorkerPool.find((w) => !w.busy);
+  if (!pooled) {
+    const url = getSharedWorkerBlobUrl();
+    const worker = new Worker(url);
+    pooled = { id: nextWorkerIdCounter++, worker, url, busy: true };
+    warmWorkerPool.push(pooled);
+  } else {
+    pooled.busy = true;
+  }
+
+  const activeEntry = pooled;
+  return {
+    worker: activeEntry.worker,
+    workerId: activeEntry.id,
+    revoke: (forceTerminate = false) => {
+      activeEntry.worker.onmessage = null;
+      activeEntry.worker.onerror = null;
+      if (forceTerminate) {
+        try {
+          activeEntry.worker.terminate();
+        } catch {
+          // Ignore terminate errors
+        }
+        const idx = warmWorkerPool.indexOf(activeEntry);
+        if (idx !== -1) warmWorkerPool.splice(idx, 1);
+      } else {
+        activeEntry.busy = false;
+      }
+    },
+  };
+}
+
+/**
+ * High-Throughput Work-Stealing Web Worker Batch Pool (`NestingWorkerBatchPool`)
+ * Distributes micro-batches of evolutionary NFP chromosomes across warm CPU Worker threads.
+ * As soon as any worker completes a batch, it immediately pulls the next pending batch
+ * from the shared queue, eliminating straggler bottlenecks and maximizing multi-core utilization.
+ */
+export class NestingWorkerBatchPool {
+  private static sharedInstance: NestingWorkerBatchPool | null = null;
+
+  public static getSharedPool(desiredWorkers?: number): NestingWorkerBatchPool {
+    if (!this.sharedInstance) {
+      this.sharedInstance = new NestingWorkerBatchPool(desiredWorkers);
+    } else if (desiredWorkers && desiredWorkers > this.sharedInstance.getPoolSize()) {
+      prewarmNestingWorkerPool(desiredWorkers);
+    }
+    return this.sharedInstance;
+  }
+
+  private readonly maxConcurrency: number;
+
+  constructor(desiredWorkers?: number) {
+    const detectedCores =
+      typeof navigator !== 'undefined' && navigator.hardwareConcurrency
+        ? navigator.hardwareConcurrency
+        : 4;
+    this.maxConcurrency = desiredWorkers ?? Math.max(2, Math.min(6, detectedCores));
+    prewarmNestingWorkerPool(this.maxConcurrency);
+  }
+
+  public getPoolSize(limit?: number): number {
+    return limit ? Math.max(1, Math.min(limit, this.maxConcurrency)) : this.maxConcurrency;
+  }
+
+  /**
+   * Executes an array of chromosome batch tasks across the Web Worker pool using a
+   * dynamic work-stealing queue.
+   */
+  public async executeBatchWave(
+    tasks: NestingWorkerBatchTask[],
+    onBatchCompleted?: (result: NestingWorkerBatchResult, completedCount: number, totalTasks: number) => void,
+    abortSignal?: AbortSignal,
+    maxWorkersLimit?: number
+  ): Promise<NestingWorkerBatchResult[]> {
+    if (tasks.length === 0) return [];
+    if (abortSignal?.aborted) {
+      throw new DOMException('Batch pool execution aborted', 'AbortError');
+    }
+
+    const activeWorkersCount = Math.min(tasks.length, this.getPoolSize(maxWorkersLimit));
+    prewarmNestingWorkerPool(activeWorkersCount);
+
+    const results: NestingWorkerBatchResult[] = new Array(tasks.length);
+    let nextTaskIndex = 0;
+    let completedCount = 0;
+    const activeHandles: Array<{ revoke: (forceTerminate?: boolean) => void }> = [];
+
+    const abortCleanup = () => {
+      while (activeHandles.length > 0) {
+        const h = activeHandles.pop();
+        h?.revoke(true);
+      }
+    };
+    abortSignal?.addEventListener('abort', abortCleanup, { once: true });
+
+    try {
+      const workerRunners = Array.from({ length: activeWorkersCount }, (_, slotIdx) => {
+        return new Promise<void>((resolveRunner) => {
+          const handle = createNestingWorkerInstance();
+          activeHandles.push(handle);
+
+          const runNextTask = () => {
+            if (abortSignal?.aborted || nextTaskIndex >= tasks.length) {
+              handle.revoke(false);
+              resolveRunner();
+              return;
+            }
+
+            const taskIdx = nextTaskIndex++;
+            const task = tasks[taskIdx];
+
+            handle.worker.onmessage = (e: MessageEvent) => {
+              if (abortSignal?.aborted) {
+                handle.revoke(true);
+                resolveRunner();
+                return;
+              }
+              const msg = e.data;
+              if (!msg || msg.type !== 'BATCH_COMPLETE') return;
+
+              const batchResult: NestingWorkerBatchResult = {
+                workerId: slotIdx,
+                batchId: task.batchId,
+                generation: task.generation,
+                totalGenerations: task.totalGenerations,
+                evaluation: (msg.evaluation as WorkerNestEvaluation) || null,
+                eliteChromosomes: msg.eliteChromosomes || [],
+                evaluationsCount: Number(msg.evaluationsCount) || task.chromosomes.length,
+                cacheHits: Number(msg.cacheHits) || 0,
+                bestFitness: Number(msg.bestFitness) || 0,
+                averageFitness: Number(msg.averageFitness) || 0,
+                maxFitnessScore: Number(msg.maxFitnessScore) || 0,
+                averageFitnessScore: Number(msg.averageFitnessScore) || 0,
+                compactEfficiencyPercent: Number(msg.compactEfficiencyPercent) || 0,
+                utilizationPercent: Number(msg.utilizationPercent) || 0,
+              };
+
+              results[taskIdx] = batchResult;
+              completedCount++;
+              onBatchCompleted?.(batchResult, completedCount, tasks.length);
+
+              // Immediately steal the next pending batch in the queue
+              runNextTask();
+            };
+
+            handle.worker.onerror = () => {
+              completedCount++;
+              runNextTask();
+            };
+
+            const payload: NestingWorkerRequest = {
+              workerId: slotIdx,
+              mode: 'EVALUATE_BATCH',
+              sessionKey: task.sessionKey,
+              batchId: task.batchId,
+              parts: task.parts,
+              sheetWidth: task.sheetWidth,
+              sheetHeight: task.sheetHeight,
+              partSpacing: task.partSpacing,
+              sheetMargin: task.sheetMargin,
+              allowRotation90: task.allowRotation90,
+              prioritizeCompactness: task.prioritizeCompactness,
+              compactFirstWeightModifier: task.compactFirstWeightModifier,
+              populationSize: task.chromosomes.length,
+              generations: task.generation,
+              mutationRate: task.mutationRate,
+              seedChromosomes: task.chromosomes,
+            };
+
+            handle.worker.postMessage(payload);
+          };
+
+          runNextTask();
+        });
+      });
+
+      await Promise.all(workerRunners);
+      if (abortSignal?.aborted) {
+        throw new DOMException('Batch pool execution aborted', 'AbortError');
+      }
+      return results.filter(Boolean);
+    } finally {
+      abortSignal?.removeEventListener('abort', abortCleanup);
+    }
+  }
+}
+
+

@@ -1,0 +1,297 @@
+:root {
+  /* 1. Precision Obsidian-Slate Instrument Surfaces (60-30-10 Engineering Palette) */
+  --axis-bg-base: #070A0F;          /* 60% CAD viewport & deep canvas stage */
+  --axis-bg-panel: #0E131B;         /* 30% Sidebars, command header & metrology bar */
+  --axis-bg-surface: #141B26;       /* Input fields, parameter sections & controls */
+  --axis-bg-elevated: #1B2433;      /* Elevated popovers & active hover surfaces */
+  --axis-bg-hover: #1E293B;         /* Interactive hover surface */
+
+  /* 2. Calibrated Hairline Instrument Borders (1px Technical Precision) */
+  --axis-border-subtle: #212C3D;
+  --axis-border-strong: #324158;
+
+  /* 3. Calibrated Accent System (10% Budget: Precision Copper + Laser Metrology Cyan) */
+  --axis-accent-copper: #D98A54;
+  --axis-accent-bronze: #B86B38;
+  --axis-accent-muted: rgba(217, 138, 84, 0.14);
+  --axis-accent-cyan: #38BDF8;
+  --axis-accent-cyan-muted: rgba(56, 189, 248, 0.12);
+
+  /* 4. Optical-Compensated High-Contrast Typography */
+  --axis-text-primary: #F1F5F9;
+  --axis-text-secondary: #9BA8BC;
+  --axis-text-muted: #64748B;
+
+  /* 5. Laser CAM / Vector Layer Calibration Colors */
+  --axis-laser-cut: #FF4D57;        /* CUT vector path */
+  --axis-laser-score: #38BDF8;      /* SCORE / crease vector path */
+  --axis-laser-engrave: #FBBF24;    /* ENGRAVE vector path */
+  --axis-laser-guide: #4ADE80;      /* GUIDE reference path */
+  --axis-board-frame: #D98A54;      /* 1200x800mm sheet boundary */
+  --axis-selection: #38BDF8;        /* Active CAD selection frame */
+}
+
+/* Eliminate generic neon glows while preserving calibrated CAD elevation & focus rings */
+*:not(.cad-active-face-overlay):not(.cad-sheet-surface):not(.cad-elevated-overlay):not(:focus-visible) {
+  box-shadow: none !important;
+}
+
+*:focus-visible {
+  outline: 1.5px solid var(--axis-accent-cyan);
+  outline-offset: 1px;
+}
+
+body,
+.app-container,
+.cad-studio-module {
+  background-color: var(--axis-bg-base) !important;
+  color: var(--axis-text-primary) !important;
+  letter-spacing: 0.005em;
+}
+
+.cad-studio-module {
+  --bg-dark: var(--axis-bg-base);
+  --bg-panel: var(--axis-bg-panel);
+  --bg-card: var(--axis-bg-surface);
+  --bg-input: var(--axis-bg-surface);
+  --border-color: var(--axis-border-subtle);
+  --accent-green: var(--axis-accent-copper);
+  --accent-green-hover: var(--axis-accent-bronze);
+  --accent-gold: var(--axis-accent-copper);
+  --accent-gold-light: var(--axis-text-primary);
+  --text-primary: var(--axis-text-primary);
+  --text-muted: var(--axis-text-secondary);
+  --danger: var(--axis-laser-cut);
+
+  font-family: 'IBM Plex Sans Arabic', 'Tajawal', sans-serif;
+  border-color: var(--axis-border-subtle);
+}
+
+.cad-studio-module header,
+.cad-studio-module aside,
+.cad-studio-module .axis-sidebar,
+.cad-studio-module .axis-properties,
+.cad-studio-module .workspace-toolbar,
+.cad-studio-module .cad-panel {
+  background-color: var(--axis-bg-panel) !important;
+  border-color: var(--axis-border-subtle) !important;
+  color: var(--axis-text-primary) !important;
+}
+
+.cad-studio-module .category-block,
+.cad-studio-module .param-card,
+.cad-studio-module .cad-card {
+  background-color: var(--axis-bg-surface) !important;
+  border-color: var(--axis-border-subtle) !important;
+  color: var(--axis-text-primary) !important;
+}
+
+/* Primary Action Button (Precision Copper) */
+.btn-primary,
+.active-tab,
+.cad-studio-module .btn-primary,
+.cad-studio-module .active-tab,
+.cad-studio-module .btn-generate-giant,
+.cad-studio-module .export-btn.svg-btn,
+.cad-studio-module .export-btn.dxf-btn {
+  background: var(--axis-accent-copper) !important;
+  background-image: none !important;
+  color: #070A0F !important;
+  font-weight: 700;
+  border: 1px solid var(--axis-accent-copper) !important;
+  transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.btn-primary:hover,
+.cad-studio-module .btn-primary:hover,
+.cad-studio-module .btn-generate-giant:hover,
+.cad-studio-module .export-btn.svg-btn:hover,
+.cad-studio-module .export-btn.dxf-btn:hover {
+  background: var(--axis-accent-bronze) !important;
+  border-color: var(--axis-accent-bronze) !important;
+  color: var(--axis-text-primary) !important;
+}
+
+/* Secondary Instrument Controls */
+.btn-secondary,
+.cad-studio-module .btn-secondary,
+.cad-studio-module .tool-btn,
+.cad-studio-module .btn-trace-sidebar {
+  background: var(--axis-bg-surface) !important;
+  background-image: none !important;
+  color: var(--axis-text-primary) !important;
+  border: 1px solid var(--axis-border-subtle) !important;
+  transition: background-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.btn-secondary:hover,
+.cad-studio-module .btn-secondary:hover,
+.cad-studio-module .tool-btn:hover,
+.cad-studio-module .btn-trace-sidebar:hover {
+  background: var(--axis-bg-elevated) !important;
+  border-color: var(--axis-border-strong) !important;
+  color: var(--axis-text-primary) !important;
+}
+
+.cad-studio-module .sidebar-tool-btn.active {
+  background: var(--axis-accent-muted) !important;
+  background-image: none !important;
+  border-color: var(--axis-accent-copper) !important;
+  color: var(--axis-accent-copper) !important;
+}
+
+.cad-studio-module .sidebar-tool-btn:hover:not(.active) {
+  background-color: var(--axis-bg-elevated) !important;
+  color: var(--axis-text-primary) !important;
+}
+
+/* Precision Form Inputs */
+.cad-studio-module input[type="text"],
+.cad-studio-module input[type="number"],
+.cad-studio-module select,
+.cad-studio-module textarea {
+  background-color: #0A0E15 !important;
+  color: var(--axis-text-primary) !important;
+  border: 1px solid var(--axis-border-subtle) !important;
+  outline: none;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.cad-studio-module input[type="text"]:hover,
+.cad-studio-module input[type="number"]:hover,
+.cad-studio-module select:hover,
+.cad-studio-module textarea:hover {
+  border-color: var(--axis-border-strong) !important;
+}
+
+.cad-studio-module input[type="text"]:focus,
+.cad-studio-module input[type="number"]:focus,
+.cad-studio-module select:focus,
+.cad-studio-module textarea:focus {
+  border-color: var(--axis-accent-copper) !important;
+  background-color: #0D121B !important;
+}
+
+/* Machined Caliper Range Sliders */
+.cad-studio-module input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  background: #1E293B;
+  border-radius: 2px;
+  outline: none;
+  accent-color: var(--axis-accent-copper) !important;
+}
+
+.cad-studio-module input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: var(--axis-accent-copper);
+  border: 1.5px solid #070A0F;
+  cursor: pointer;
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+
+.cad-studio-module input[type="range"]::-webkit-slider-thumb:hover {
+  background: #F0A36E;
+  transform: scale(1.12);
+}
+
+.cad-studio-module input[type="range"]::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  background: var(--axis-accent-copper);
+  border: 1.5px solid #070A0F;
+  cursor: pointer;
+}
+
+/* Engineering Canvas Stage & Layer Calibration Isolation */
+.cad-studio-module .canvas-viewport,
+.cad-studio-module .cad-canvas-stage {
+  background-color: var(--axis-bg-base) !important;
+}
+
+.cad-studio-module .cut-dot {
+  color: var(--axis-laser-cut) !important;
+}
+
+.cad-studio-module .score-dot {
+  color: var(--axis-laser-score) !important;
+}
+
+.cad-studio-module .cad-sheet-frame-1200x800 {
+  stroke: var(--axis-board-frame) !important;
+  stroke-dasharray: 8, 5 !important;
+}
+
+.cad-studio-module svg [data-layer="CUT"]:not(text) {
+  stroke: var(--axis-laser-cut) !important;
+}
+
+.cad-studio-module svg [data-layer="SCORE"]:not(text) {
+  stroke: var(--axis-laser-score) !important;
+}
+
+.cad-studio-module svg [data-layer="ENGRAVE"]:not(text) {
+  stroke: var(--axis-laser-engrave) !important;
+}
+
+.cad-studio-module svg [data-layer="GUIDE"]:not(text) {
+  stroke: var(--axis-laser-guide) !important;
+}
+
+.cad-studio-module svg text[data-layer="SCORE"] {
+  fill: var(--axis-laser-score) !important;
+  stroke: none !important;
+}
+
+.cad-studio-module svg text[data-layer="ENGRAVE"] {
+  fill: var(--axis-laser-engrave) !important;
+  stroke: none !important;
+}
+
+.cad-studio-module svg text[data-layer="GUIDE"] {
+  fill: var(--axis-laser-guide) !important;
+  stroke: none !important;
+}
+
+/* Precision Industrial Scrollbars */
+.cad-studio-module * {
+  scrollbar-width: thin;
+  scrollbar-color: #293548 var(--axis-bg-panel);
+}
+
+.cad-studio-module ::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.cad-studio-module ::-webkit-scrollbar-track {
+  background: var(--axis-bg-panel);
+}
+
+.cad-studio-module ::-webkit-scrollbar-thumb {
+  background: #293548;
+  border-radius: 3px;
+}
+
+.cad-studio-module ::-webkit-scrollbar-thumb:hover {
+  background: var(--axis-accent-copper);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cad-studio-module *,
+  .cad-studio-module *::before,
+  .cad-studio-module *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
