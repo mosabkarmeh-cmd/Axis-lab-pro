@@ -1386,6 +1386,7 @@ function extractInteriorHoleRectsLocal(
     safeInsetY: number;
   }
   const cutBoxes: CutShapeBox[] = [];
+  const nonCutBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
   const groupStack: Array<{ tx: number; ty: number; isNonCut: boolean }> = [{ tx: 0, ty: 0, isNonCut: false }];
   const tokenRe = /<(\/?)([a-zA-Z_][\w:-]*)([^>]*?)(\/?)>/g;
   let m: RegExpExecArray | null;
@@ -1419,24 +1420,52 @@ function extractInteriorHoleRectsLocal(
       continue;
     }
 
-    if (isClose || top.isNonCut) continue;
+    if (isClose) continue;
     const layerM = attrStr.match(/\bdata-layer\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
     const layer = (layerM ? (layerM[1] ?? layerM[2] ?? '') : '').toUpperCase();
     const clsM = attrStr.match(/\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
     const cls = (clsM ? (clsM[1] ?? clsM[2] ?? '') : '').toLowerCase();
-    if (
+    const isNonCut =
+      top.isNonCut ||
+      tag === 'text' ||
       layer === 'GUIDE' ||
       layer === 'SCORE' ||
       layer === 'ENGRAVE' ||
       cls.includes('guide') ||
       cls.includes('score') ||
-      cls.includes('engrave')
-    ) {
-      continue;
-    }
+      cls.includes('engrave');
     const t = parseTransformTranslate((attrStr.match(/\btransform\s*=\s*"([^"]*)"/i) || [])[1] || null);
     const tx = top.tx + t.tx;
     const ty = top.ty + t.ty;
+    if (isNonCut) {
+      if (tag === 'rect') {
+        const x = (parseFloat((attrStr.match(/\bx="([^"]+)"/i) || [])[1] || '0') || 0) + tx;
+        const y = (parseFloat((attrStr.match(/\by="([^"]+)"/i) || [])[1] || '0') || 0) + ty;
+        const w = parseFloat((attrStr.match(/\bwidth="([^"]+)"/i) || [])[1] || '0') || 0;
+        const h = parseFloat((attrStr.match(/\bheight="([^"]+)"/i) || [])[1] || '0') || 0;
+        if (w > 0 && h > 0) {
+          const x1 = (x - vbX) * scaleX;
+          const y1 = (y - vbY) * scaleY;
+          nonCutBoxes.push({ x1, y1, x2: x1 + w * scaleX, y2: y1 + h * scaleY });
+        }
+      } else if (tag === 'circle') {
+        const cx = (parseFloat((attrStr.match(/\bcx="([^"]+)"/i) || [])[1] || '0') || 0) + tx;
+        const cy = (parseFloat((attrStr.match(/\bcy="([^"]+)"/i) || [])[1] || '0') || 0) + ty;
+        const r = parseFloat((attrStr.match(/\br="([^"]+)"/i) || [])[1] || '0') || 0;
+        if (r > 0) {
+          const mCx = (cx - vbX) * scaleX;
+          const mCy = (cy - vbY) * scaleY;
+          nonCutBoxes.push({ x1: mCx - r * scaleX, y1: mCy - r * scaleY, x2: mCx + r * scaleX, y2: mCy + r * scaleY });
+        }
+      } else if (tag === 'text') {
+        const x = (parseFloat((attrStr.match(/\bx="([^"]+)"/i) || [])[1] || '0') || 0) + tx;
+        const y = (parseFloat((attrStr.match(/\by="([^"]+)"/i) || [])[1] || '0') || 0) + ty;
+        const mCx = (x - vbX) * scaleX;
+        const mCy = (y - vbY) * scaleY;
+        nonCutBoxes.push({ x1: mCx - 4, y1: mCy - 4, x2: mCx + 4, y2: mCy + 4 });
+      }
+      continue;
+    }
 
     if (tag === 'rect') {
       const x = (parseFloat((attrStr.match(/\bx="([^"]+)"/i) || [])[1] || '0') || 0) + tx;
@@ -1530,6 +1559,16 @@ function extractInteriorHoleRectsLocal(
         }
       }
       if (hasInnerIsland) continue;
+
+      let hitsArtwork = false;
+      for (let j = 0; j < nonCutBoxes.length; j++) {
+        const nb = nonCutBoxes[j];
+        if (nb.x1 < cand.x2 + 1 && nb.x2 > cand.x1 - 1 && nb.y1 < cand.y2 + 1 && nb.y2 > cand.y1 - 1) {
+          hitsArtwork = true;
+          break;
+        }
+      }
+      if (hitsArtwork) continue;
 
       const hx = cand.x1 + cand.safeInsetX;
       const hy = cand.y1 + cand.safeInsetY;
@@ -2454,9 +2493,12 @@ export function runMaxRectsNesting<T extends NestableItem>(
   ];
 
   const isTournamentMode = requestedStrategy === 'AUTO_TOURNAMENT' || prioritizeCompactness;
+  const safeStrategy = allHypothesisIds.includes(requestedStrategy as Exclude<NestingStrategyId, 'AUTO_TOURNAMENT'>)
+    ? (requestedStrategy as Exclude<NestingStrategyId, 'AUTO_TOURNAMENT'>)
+    : 'AREA_GRAVITY_HOLE';
   const hypothesesToRun: Exclude<NestingStrategyId, 'AUTO_TOURNAMENT'>[] = isTournamentMode
     ? allHypothesisIds
-    : [requestedStrategy];
+    : [safeStrategy];
 
   const outcomes = hypothesesToRun.map((hId) => executeSingleHypothesis(hId));
   outcomes.sort((a, b) => a.objectiveRankScore - b.objectiveRankScore);

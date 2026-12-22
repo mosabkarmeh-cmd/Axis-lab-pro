@@ -344,20 +344,21 @@ function rotateAndNormalizePolygon(poly, angleDeg, spacingInflation, rawHoles) {
  */
 function fitsStrictlyInsideHole(holeWorld, candX, candY, candGeom) {
   const gap = candGeom.effectiveGap || 5.0;
-  const gapSq = (gap - 0.08) * (gap - 0.08);
+  const holeGap = gap >= 2 ? gap + 1.0 : gap + 0.5;
+  const gapSq = (holeGap - 0.05) * (holeGap - 0.05);
   const raw = candGeom.rawVertices;
   if (!raw || raw.length < 3) return false;
   if (
-    candX < holeWorld.minX + gap * 0.5 ||
-    candY < holeWorld.minY + gap * 0.5 ||
-    candX + candGeom.width > holeWorld.maxX - gap * 0.5 ||
-    candY + candGeom.height > holeWorld.maxY - gap * 0.5
+    candX < holeWorld.minX + holeGap * 0.5 ||
+    candY < holeWorld.minY + holeGap * 0.5 ||
+    candX + candGeom.width > holeWorld.maxX - holeGap * 0.5 ||
+    candY + candGeom.height > holeWorld.maxY - holeGap * 0.5
   ) {
     return false;
   }
   const hPoly = holeWorld.poly;
   const hLen = hPoly.length;
-  // Every candidate raw vertex must lie inside the hole AND stay >= gap from every hole boundary edge
+  // Every candidate raw vertex must lie inside the hole AND stay >= holeGap from every hole boundary edge
   for (let i = 0; i < raw.length; i++) {
     const px = raw[i].x + candX;
     const py = raw[i].y + candY;
@@ -368,15 +369,30 @@ function fitsStrictlyInsideHole(holeWorld, candX, candY, candGeom) {
       if (pointToSegmentDistSq(px, py, a.x, a.y, b.x, b.y) < gapSq) return false;
     }
   }
-  // Every hole vertex must stay >= gap from every candidate raw edge (handles concave holes!)
+  // Every hole vertex must stay >= holeGap from every candidate raw edge, and no edges may cross (handles concave crescents!)
   const rLen = raw.length;
   for (let e = 0; e < hLen; e++) {
-    const hx = hPoly[e].x;
-    const hy = hPoly[e].y;
+    const a = hPoly[e];
+    const b = hPoly[(e + 1) % hLen];
+    const hMinX = a.x < b.x ? a.x : b.x;
+    const hMaxX = a.x > b.x ? a.x : b.x;
+    const hMinY = a.y < b.y ? a.y : b.y;
+    const hMaxY = a.y > b.y ? a.y : b.y;
     for (let i = 0; i < rLen; i++) {
-      const a = raw[i];
-      const b = raw[(i + 1) % rLen];
-      if (pointToSegmentDistSq(hx, hy, a.x + candX, a.y + candY, b.x + candX, b.y + candY) < gapSq) return false;
+      const r1 = raw[i];
+      const r2 = raw[(i + 1) % rLen];
+      const rx1 = r1.x + candX;
+      const ry1 = r1.y + candY;
+      const rx2 = r2.x + candX;
+      const ry2 = r2.y + candY;
+      if (pointToSegmentDistSq(a.x, a.y, rx1, ry1, rx2, ry2) < gapSq) return false;
+      const rMinX = rx1 < rx2 ? rx1 : rx2;
+      const rMaxX = rx1 > rx2 ? rx1 : rx2;
+      if (rMaxX < hMinX || rMinX > hMaxX) continue;
+      const rMinY = ry1 < ry2 ? ry1 : ry2;
+      const rMaxY = ry1 > ry2 ? ry1 : ry2;
+      if (rMaxY < hMinY || rMinY > hMaxY) continue;
+      if (segmentsIntersectCoords(rx1, ry1, rx2, ry2, a.x, a.y, b.x, b.y)) return false;
     }
   }
   return true;

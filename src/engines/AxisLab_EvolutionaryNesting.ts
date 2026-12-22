@@ -1141,7 +1141,7 @@ function parseSvgPathDataToPoints(d: string, tx: number, ty: number): Point2D[][
             sweep,
             ex,
             ey,
-            24
+            48
           );
           for (let k = 0; k < arcPts.length; k++) {
             pushPt(arcPts[k].x, arcPts[k].y);
@@ -1189,13 +1189,13 @@ export function extractExactPolygonAndSignature(
   svgString: string,
   widthMm: number,
   heightMm: number,
-  maxVerts = 64
+  maxVerts = 96
 ): { polygon: Point2D[]; signature: string; areaMm2: number; holes: Point2D[][] } {
   const safeW = Math.max(4, Number(widthMm) || 100);
   const safeH = Math.max(4, Number(heightMm) || 100);
-  const safeMaxVerts = Math.max(16, Math.round(Number(maxVerts) || 64));
+  const safeMaxVerts = Math.max(16, Math.round(Number(maxVerts) || 96));
   const svgLen = svgString ? svgString.length : 0;
-  const cacheKey = `v7_${safeMaxVerts}_${safeW.toFixed(1)}_${safeH.toFixed(1)}_${svgLen}_${hashSvgContentKey(svgString || '')}`;
+  const cacheKey = `v8_${safeMaxVerts}_${safeW.toFixed(1)}_${safeH.toFixed(1)}_${svgLen}_${hashSvgContentKey(svgString || '')}`;
   const cached = exactPolygonSignatureCache.get(cacheKey);
   if (cached) {
     return { ...cached, holes: (cached as any).holes || [] };
@@ -1529,30 +1529,38 @@ export function extractExactPolygonAndSignature(
       return ccw3 !== ccw4;
     };
 
-    const contourInvadesHole = (otherPts: Point2D[], ob: { x1: number; y1: number; x2: number; y2: number }, holePts: Point2D[], hbSvg: { x1: number; y1: number; x2: number; y2: number }): boolean => {
-      // Fast bbox reject
-      if (!(ob.x1 < hbSvg.x2 - 0.5 && ob.x2 > hbSvg.x1 + 0.5 && ob.y1 < hbSvg.y2 - 0.5 && ob.y2 > hbSvg.y1 + 0.5)) {
+    const contourInvadesHole = (otherPts: Point2D[], ob: { x1: number; y1: number; x2: number; y2: number }, holePts: Point2D[], hbSvg: { x1: number; y1: number; x2: number; y2: number }, clearPad = 1.0): boolean => {
+      // Fast bbox reject with safety margin so non-cut text/cut crossbars never hug hole edges
+      if (!(ob.x1 < hbSvg.x2 + clearPad && ob.x2 > hbSvg.x1 - clearPad && ob.y1 < hbSvg.y2 + clearPad && ob.y2 > hbSvg.y1 - clearPad)) {
         return false;
       }
-      // Sample vertices + edge midpoints of other contour against actual hole polygon
+      // Sample vertices of other contour against actual hole polygon + boundary clearance
       const oLen = otherPts.length;
       const hLen = holePts.length;
-      const step = Math.max(1, Math.floor(oLen / 36));
+      const padSq = clearPad * clearPad;
+      const step = Math.max(1, Math.floor(oLen / 40));
       for (let k = 0; k < oLen; k += step) {
         const p = otherPts[k];
-        if (p.x > hbSvg.x1 + 0.4 && p.x < hbSvg.x2 - 0.4 && p.y > hbSvg.y1 + 0.4 && p.y < hbSvg.y2 - 0.4) {
+        if (p.x > hbSvg.x1 - clearPad && p.x < hbSvg.x2 + clearPad && p.y > hbSvg.y1 - clearPad && p.y < hbSvg.y2 + clearPad) {
           if (pointInPoly(p.x, p.y, holePts)) return true;
+          if (clearPad > 0) {
+            for (let b = 0; b < hLen; b++) {
+              const q1 = holePts[b];
+              const q2 = holePts[(b + 1) % hLen];
+              if (pointToSegmentDistSq2D(p, q1, q2) < padSq) return true;
+            }
+          }
         }
       }
       // Check exact consecutive edges (no chord shortcuts across concave curves!) with fast edge-AABB pruning
       for (let a = 0; a < oLen; a++) {
         const p1 = otherPts[a];
         const p2 = otherPts[(a + 1) % oLen];
-        const oMinX = p1.x < p2.x ? p1.x : p2.x;
-        const oMaxX = p1.x > p2.x ? p1.x : p2.x;
+        const oMinX = (p1.x < p2.x ? p1.x : p2.x) - clearPad;
+        const oMaxX = (p1.x > p2.x ? p1.x : p2.x) + clearPad;
         if (oMaxX < hbSvg.x1 || oMinX > hbSvg.x2) continue;
-        const oMinY = p1.y < p2.y ? p1.y : p2.y;
-        const oMaxY = p1.y > p2.y ? p1.y : p2.y;
+        const oMinY = (p1.y < p2.y ? p1.y : p2.y) - clearPad;
+        const oMaxY = (p1.y > p2.y ? p1.y : p2.y) + clearPad;
         if (oMaxY < hbSvg.y1 || oMinY > hbSvg.y2) continue;
         for (let b = 0; b < hLen; b++) {
           const q1 = holePts[b];
@@ -1595,17 +1603,16 @@ export function extractExactPolygonAndSignature(
       let hasObstacle = false;
       for (let j = 0; j < cutBoxes.length; j++) {
         if (j === i || j === outerIdx) continue;
-        if (contourInvadesHole(activeContours[j], cutBoxes[j], pts, cb)) {
+        if (contourInvadesHole(activeContours[j], cutBoxes[j], pts, cb, 0.4)) {
           hasObstacle = true;
           break;
         }
       }
       if (hasObstacle) continue;
 
-      // Reject if ANY score/engrave vector actually enters/crosses this hole polygon
-      // (Accepts crescent cutouts wrapping around Arabic text sitting outside the hole!)
+      // Reject if ANY score/engrave vector enters/crosses or closely crowds this hole polygon
       for (let j = 0; j < nonCutBoxes.length; j++) {
-        if (contourInvadesHole(fallbackContours[j], nonCutBoxes[j], pts, cb)) {
+        if (contourInvadesHole(fallbackContours[j], nonCutBoxes[j], pts, cb, 1.5)) {
           hasObstacle = true;
           break;
         }
@@ -1643,7 +1650,7 @@ export function extractExactPolygonAndSignature(
         if (hasObstacle) continue;
       }
 
-      const holePolyClean = decimatePolygonPreservingCorners(mappedHole, 40);
+      const holePolyClean = decimatePolygonPreservingCorners(mappedHole, 64);
       if (holePolyClean.length >= 3) {
         holesMm.push(holePolyClean);
       }
@@ -2663,7 +2670,7 @@ export class AxisLab_EvolutionaryNesting {
         }
         worldPolys.push({ pts, minX, minY, maxX, maxY, holes });
       }
-      const minAllowedPx = Math.max(0.2, partSpacing * 0.88) * pxPerMm;
+      const minAllowedPx = Math.max(0.2, partSpacing * 0.96) * pxPerMm;
       for (let i = 0; i < worldPolys.length && !detectedWorldOverlap; i++) {
         const a = worldPolys[i];
         for (let j = i + 1; j < worldPolys.length; j++) {
@@ -2917,12 +2924,26 @@ function isPolyStrictlyInsideAnyHole(
       }
     }
     if (!ok) continue;
+    const cLen = child.pts.length;
     for (let e = 0; e < hLen && ok; e++) {
       const hp = hPts[e];
-      for (let i = 0; i < child.pts.length; i++) {
-        if (pointToSegmentDistSq2D(hp, child.pts[i], child.pts[(i + 1) % child.pts.length]) < gapSq) {
+      const hpNext = hPts[(e + 1) % hLen];
+      for (let i = 0; i < cLen; i++) {
+        const cp = child.pts[i];
+        const cpNext = child.pts[(i + 1) % cLen];
+        if (pointToSegmentDistSq2D(hp, cp, cpNext) < gapSq) {
           ok = false;
           break;
+        }
+        const ccw1 = (hpNext.y - cp.y) * (hp.x - cp.x) > (hp.y - cp.y) * (hpNext.x - cp.x);
+        const ccw2 = (hpNext.y - cpNext.y) * (hp.x - cpNext.x) > (hp.y - cpNext.y) * (hpNext.x - cpNext.x);
+        if (ccw1 !== ccw2) {
+          const ccw3 = (hp.y - cp.y) * (cpNext.x - cp.x) > (cpNext.y - cp.y) * (hp.x - cp.x);
+          const ccw4 = (hpNext.y - cp.y) * (cpNext.x - cp.x) > (cpNext.y - cp.y) * (hpNext.x - cp.x);
+          if (ccw3 !== ccw4) {
+            ok = false;
+            break;
+          }
         }
       }
     }

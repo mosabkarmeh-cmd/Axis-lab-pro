@@ -4701,13 +4701,13 @@ export default function App() {
     const scalePx = getCanvasPixelsPerMm(nestingConfig.sheetWidth, nestingConfig.sheetHeight);
     const sx = item.scaleX ?? item.scale ?? 1;
     const sy = item.scaleY ?? item.scale ?? 1;
-    const baseW = Math.max(20, item.widthMm * scalePx) * sx;
-    const baseH = Math.max(20, item.heightMm * scalePx) * sy;
+    const baseW = Math.max(2, item.widthMm * scalePx) * sx;
+    const baseH = Math.max(2, item.heightMm * scalePx) * sy;
     const rad = ((item.rotation || 0) * Math.PI) / 180;
     const cosA = Math.abs(Math.cos(rad));
     const sinA = Math.abs(Math.sin(rad));
-    const w = Math.max(20, baseW * cosA + baseH * sinA);
-    const h = Math.max(20, baseW * sinA + baseH * cosA);
+    const w = Math.max(2, baseW * cosA + baseH * sinA);
+    const h = Math.max(2, baseW * sinA + baseH * cosA);
     const halfW = w / 2;
     const halfH = h / 2;
     return {
@@ -6222,10 +6222,10 @@ export default function App() {
       const localDy = rawDx * Math.sin(rad) + rawDy * Math.cos(rad);
 
       const scalePx = getCanvasPixelsPerMm(nestingConfig.sheetWidth, nestingConfig.sheetHeight);
-      const baseVisualW = Math.max(20, Math.round(resizingItemRef.current.origWidthMm * scalePx));
-      const baseVisualH = Math.max(20, Math.round(resizingItemRef.current.origHeightMm * scalePx));
-      const origVisualW = Math.max(20, baseVisualW * origScaleX);
-      const origVisualH = Math.max(20, baseVisualH * origScaleY);
+      const baseVisualW = Math.max(2, resizingItemRef.current.origWidthMm * scalePx);
+      const baseVisualH = Math.max(2, resizingItemRef.current.origHeightMm * scalePx);
+      const origVisualW = Math.max(2, baseVisualW * origScaleX);
+      const origVisualH = Math.max(2, baseVisualH * origScaleY);
 
       const symmetric = e.altKey;
       const factor = symmetric ? 2 : 1;
@@ -6233,10 +6233,10 @@ export default function App() {
       let nextVisualW = origVisualW;
       let nextVisualH = origVisualH;
 
-      if (handle.includes('e')) nextVisualW = Math.max(20, origVisualW + localDx * factor);
-      if (handle.includes('w')) nextVisualW = Math.max(20, origVisualW - localDx * factor);
-      if (handle.includes('s')) nextVisualH = Math.max(20, origVisualH + localDy * factor);
-      if (handle.includes('n')) nextVisualH = Math.max(20, origVisualH - localDy * factor);
+      if (handle.includes('e')) nextVisualW = Math.max(6, origVisualW + localDx * factor);
+      if (handle.includes('w')) nextVisualW = Math.max(6, origVisualW - localDx * factor);
+      if (handle.includes('s')) nextVisualH = Math.max(6, origVisualH + localDy * factor);
+      if (handle.includes('n')) nextVisualH = Math.max(6, origVisualH - localDy * factor);
 
       let nextScaleX = Number((nextVisualW / baseVisualW).toFixed(3));
       let nextScaleY = Number((nextVisualH / baseVisualH).toFixed(3));
@@ -6890,13 +6890,13 @@ export default function App() {
     for (const item of selectedList) {
       const sx = item.scaleX ?? item.scale ?? 1;
       const sy = item.scaleY ?? item.scale ?? 1;
-      const baseW = Math.max(20, item.widthMm * pxPerMm) * sx;
-      const baseH = Math.max(20, item.heightMm * pxPerMm) * sy;
+      const baseW = Math.max(2, item.widthMm * pxPerMm) * sx;
+      const baseH = Math.max(2, item.heightMm * pxPerMm) * sy;
       const rad = ((item.rotation || 0) * Math.PI) / 180;
       const cosA = Math.abs(Math.cos(rad));
       const sinA = Math.abs(Math.sin(rad));
-      const boxW = Math.max(20, baseW * cosA + baseH * sinA);
-      const boxH = Math.max(20, baseW * sinA + baseH * cosA);
+      const boxW = Math.max(2, baseW * cosA + baseH * sinA);
+      const boxH = Math.max(2, baseW * sinA + baseH * cosA);
 
       minLeft = Math.min(minLeft, item.x - boxW / 2);
       maxRight = Math.max(maxRight, item.x + boxW / 2);
@@ -7032,8 +7032,8 @@ export default function App() {
         estimatedSeconds,
       });
 
-      const widthPx = Math.max(20, Math.round(item.widthMm * pxPerMm));
-      const heightPx = Math.max(20, Math.round(item.heightMm * pxPerMm));
+      const widthPx = Math.max(2, Math.round(item.widthMm * pxPerMm * 10) / 10);
+      const heightPx = Math.max(2, Math.round(item.heightMm * pxPerMm * 10) / 10);
       isBoxFaceById.set(item.id, svgStr.includes('data-panel-role'));
       surfaceById.set(
         item.id,
@@ -7794,8 +7794,8 @@ export default function App() {
         const isRot90 = Math.abs((gItem.rotation || 0) % 180) === 90;
         const wMm = (isRot90 ? gItem.heightMm * sy : gItem.widthMm * sx);
         const hMm = (isRot90 ? gItem.widthMm * sx : gItem.heightMm * sy);
-        const wPx = Math.max(20, Math.round(wMm * pxPerMm));
-        const hPx = Math.max(20, Math.round(hMm * pxPerMm));
+        const wPx = Math.max(2, Math.round(wMm * pxPerMm * 10) / 10);
+        const hPx = Math.max(2, Math.round(hMm * pxPerMm * 10) / 10);
 
         minLeftPx = Math.min(minLeftPx, gItem.x - wPx / 2);
         maxRightPx = Math.max(maxRightPx, gItem.x + wPx / 2);
@@ -7823,8 +7823,8 @@ export default function App() {
           scaleY: sy,
           flipX: Boolean(gItem.flipX),
           flipY: Boolean(gItem.flipY),
-          widthPx: Math.max(20, Math.round(gItem.widthMm * pxPerMm)),
-          heightPx: Math.max(20, Math.round(gItem.heightMm * pxPerMm)),
+          widthPx: Math.max(2, Math.round(gItem.widthMm * pxPerMm * 10) / 10),
+          heightPx: Math.max(2, Math.round(gItem.heightMm * pxPerMm * 10) / 10),
           effectiveWidthPx: wPx,
           effectiveHeightPx: hPx,
           effectiveWidthMm: Math.round(wMm * 10) / 10,
@@ -10589,7 +10589,7 @@ export default function App() {
                 {/* Material Sheet Boundary Frame (1200x800mm Calibrated Workboard & Inner Safety Margin — 1px Screen-Space) */}
                 {showSheetOverlay && (() => {
                   const invStagePx = 1 / Math.max(0.05, zoom);
-                  const marginPx = Math.round(nestingConfig.sheetMargin * pxPerMm);
+                  const marginPx = nestingConfig.sheetMargin * pxPerMm;
                   return (
                     <div
                       style={{
@@ -11353,7 +11353,7 @@ export default function App() {
                           ),
                         } as React.CSSProperties
                       }
-                      className={`cad-item-layer group/caditem absolute p-1 transition-colors ${
+                      className={`cad-item-layer group/caditem absolute p-0 transition-colors ${
                         memoizedCanvasSvgCache.isBoxFaceById.get(item.id) ? 'cad-box-face-item ' : ''
                       }${
                         isLocked
@@ -11587,8 +11587,8 @@ export default function App() {
                       {memoizedCanvasSvgCache.surfaceById.get(item.id) ?? (
                         <CanvasSvgSurface
                           svg={item.svg}
-                          widthPx={Math.max(20, Math.round(item.widthMm * pxPerMm))}
-                          heightPx={Math.max(20, Math.round(item.heightMm * pxPerMm))}
+                          widthPx={Math.max(2, Math.round(item.widthMm * pxPerMm * 10) / 10)}
+                          heightPx={Math.max(2, Math.round(item.heightMm * pxPerMm * 10) / 10)}
                           toolpathMode={toolpathModeEnabled}
                           layerFilter={toolpathLayerFilter}
                           strokePx={workspaceStrokePx}
