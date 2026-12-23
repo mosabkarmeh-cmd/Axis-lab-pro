@@ -3,28 +3,74 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <script>
-      window.addEventListener('beforeunload', function (e) {
-        e.preventDefault();
-        e.returnValue = '';
-      });
-    </script>
     <title>Axis Lab Pro — محرك التصميم والتصنيع الرقمي بالليزر</title>
-    <meta name="description" content="Industrial CAD/CAM Laser & Digital Fabrication Desktop Engine with 14 Parametric Generators, Interactive Vector Canvas, and Google Drive Sync." />
-    <meta property="og:title" content="Axis Lab Pro — محرك التصميم والتصنيع الرقمي بالليزر" />
-    <meta property="og:description" content="Industrial CAD/CAM Laser & Digital Fabrication Desktop Engine with 14 Parametric Generators, Interactive Vector Canvas, and Google Drive Sync." />
+    <meta
+      name="description"
+      content="صمّم ونفّذ ملفات القص والحفر بالليزر مع 79 مولّداً بارامترياً، تعشيش ذكي متعدد الألواح، تصدير AutoCAD R12 DXF، وعمل كامل دون إنترنت."
+    />
+    <meta name="keywords" content="CAD, CAM, laser cutting, DXF, AutoCAD R12, nesting, قص بالليزر, تعشيش, تصميم هندسي, Axis Lab Pro" />
+    <meta name="robots" content="index, follow" />
+    <meta name="theme-color" content="#070A0F" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="AxisLab" />
+
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="alternate icon" href="/favicon.ico" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+
+    <!-- OpenGraph -->
     <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Axis Lab Pro" />
+    <meta property="og:locale" content="ar_AR" />
+    <meta property="og:title" content="Axis Lab Pro — محرك التصميم والتصنيع الرقمي بالليزر" />
+    <meta
+      property="og:description"
+      content="صمّم ونفّذ ملفات القص والحفر بالليزر مع 79 مولّداً بارامترياً، تعشيش ذكي متعدد الألواح، تصدير AutoCAD R12 DXF، وعمل كامل دون إنترنت."
+    />
+    <meta property="og:image" content="/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Axis Lab Pro CAD/CAM Laser Design and Nesting Engine" />
+
+    <!-- Twitter / X Card -->
     <meta name="twitter:card" content="summary_large_image" />
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Alexandria:wght@300;500;700;900&family=Alkalami&family=Almarai:wght@400;700;800&family=Amiri+Quran&family=Amiri:ital,wght@0,400;0,700;1,700&family=Aref+Ruqaa+Ink:wght@400;700&family=Aref+Ruqaa:wght@400;700&family=Baloo+Bhaijaan+2:wght@500;600;800&family=Blaka&family=Blaka+Hollow&family=Blaka+Ink&family=Cairo+Play:wght@500;700;900&family=Cairo:wght@300;400;600;700;800;900&family=Changa:wght@400;600;700;800&family=El+Messiri:wght@400;500;700&family=Gulzar&family=Handjet:wght@500;700;800&family=Harmattan:wght@400;500;700&family=IBM+Plex+Sans+Arabic:wght@400;500;700&family=JetBrains+Mono:wght@400;500;600&family=Katibeh&family=Kufam:ital,wght@0,500;0,600;0,700;0,900;1,700&family=Lalezar&family=Lateef:wght@300;500;700&family=Lemonada:wght@300;500;700&family=Mada:wght@500;700;900&family=Marhey:wght@500;700&family=Markazi+Text:wght@500;700&family=Mirza:wght@400;500;700&family=Noto+Kufi+Arabic:wght@300;500;700;900&family=Noto+Naskh+Arabic:wght@400;500;700&family=Noto+Nastaliq+Urdu:wght@400;700&family=Playpen+Sans+Arabic:wght@400;500;700&family=Qahiri&family=Rakkas&family=Readex+Pro:wght@400;500;700&family=Reem+Kufi+Fun:wght@500;700&family=Reem+Kufi+Ink&family=Reem+Kufi:wght@400;500;700&family=Rubik:ital,wght@0,500;0,700;0,900;1,700&family=Scheherazade+New:wght@400;500;700&family=Tajawal:wght@400;500;700;800;900&family=Vazirmatn:wght@500;700;900&family=Vibes&family=Zain:wght@400;700;800&display=swap" rel="stylesheet">
-    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Arabic:wght@400;700;900&family=Beiruti:wght@400;700;900&family=Fustat:wght@400;700;800&family=Jomhuria&family=Ruwudu:wght@400;700&family=Oi&family=Rubik+Bubbles&family=Rubik+Doodle+Shadow&family=Rubik+Moonrocks&family=Rubik+Glitch&family=Rubik+Vinyl&family=Rubik+Wet+Paint&family=Rubik+Gemstones&family=Rubik+Lines&family=Rubik+Distressed&family=Rubik+Burned&display=swap" rel="stylesheet">
-    <link href="https://fonts.googleapis.com/css2?family=Great+Vibes&family=Alex+Brush&family=Allura&family=Dancing+Script:wght@700&family=Pacifico&family=Parisienne&family=Sacramento&family=Satisfy&family=Kaushan+Script&family=Lobster&family=Cookie&family=Yellowtail&family=Playfair+Display:ital,wght@0,700;1,700&family=Cinzel:wght@700&family=Cinzel+Decorative:wght@700&family=Bodoni+Moda:wght@700&family=Abril+Fatface&family=Cormorant+Garamond:wght@700&family=Alfa+Slab+One&family=Yeseva+One&family=Uncial+Antiqua&family=Black+Ops+One&family=Allerta+Stencil&family=Bebas+Neue&family=Anton&family=Orbitron:wght@700&family=Oswald:wght@700&family=Fredoka:wght@700&family=Bangers&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" />
+    <meta name="twitter:title" content="Axis Lab Pro — محرك التصميم والتصنيع الرقمي بالليزر" />
+    <meta
+      name="twitter:description"
+      content="صمّم ونفّذ ملفات القص والحفر بالليزر مع 79 مولّداً بارامترياً، تعشيش ذكي متعدد الألواح، تصدير AutoCAD R12 DXF، وعمل كامل دون إنترنت."
+    />
+    <meta name="twitter:image" content="/og-image.png" />
+
+    <!-- Structured Data (Schema.org JSON-LD) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Axis Lab Pro",
+        "alternateName": "محرك التصميم والتصنيع الرقمي بالليزر",
+        "applicationCategory": "DesignApplication",
+        "operatingSystem": "All",
+        "inLanguage": ["ar", "en"],
+        "browserRequirements": "Requires a modern browser with SVG and HTML5 support",
+        "description": "بيئة CAD/CAM احترافية لتصميم وتفريغ وتعشيش وتصدير ملفات القص والحفر بالليزر بصيغة AutoCAD R12 DXF مع حفظ محلي بالكامل وعمل دون إنترنت.",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    </script>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Tajawal:wght@500;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" media="print" onload="this.media='all'" />
+    <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" /></noscript>
   </head>
-  <body class="bg-[#121212] text-slate-100 antialiased selection:bg-emerald-600 selection:text-white">
+  <body class="bg-[#070A0F] text-[#F1F5F9] antialiased selection:bg-[#D98A54] selection:text-[#070A0F]">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

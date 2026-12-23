@@ -1,11 +1,14 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-// @ts-ignore
-import ImageTracer from 'imagetracerjs';
 import { ToolParam } from '../engines/AxisLab_CategoryRegistry_Final_3D';
-import { TopperAndHoopEngine, FontAutoScaler, ImageToVectorEngine, BoxMakerEngine } from '../engines/AxisLab_AllEngines';
+import {
+  TopperAndHoopEngine,
+  FontAutoScaler,
+  ImageToVectorEngine,
+  BoxMakerEngine,
+  registerPotraceEngine,
+} from '../engines/AxisLab_AllEngines';
 import { buildSideWallPegLockPlan } from '../engines/AxisLab_PegLockEngine';
 import { buildBoxHingePlan } from '../engines/AxisLab_BoxHingeEngine';
-import { PotraceVectorEngine } from '../engines/AxisLab_PotraceEngine';
 import {
   IslamicPatternsEngine,
   PatternLibrary,
@@ -598,7 +601,69 @@ export const DynamicParamsForm: React.FC<DynamicParamsFormProps> = React.memo(({
   const { coreParams, advancedParams } = useMemo(() => {
     const core: ToolParam[] = [];
     const adv: ToolParam[] = [];
-    paramsSchema.forEach((p, idx) => {
+    const shapeKind = values.shapeKind !== undefined ? String(values.shapeKind) : '';
+    const cornerAccent = values.cornerAccent !== undefined ? String(values.cornerAccent) : '';
+    const holeCountVal = values.holeCount !== undefined ? String(values.holeCount) : '';
+    const shapeTypeVal = values.shapeType !== undefined ? String(values.shapeType) : '';
+
+    const adaptParam = (p: ToolParam): ToolParam | null => {
+      // ParametricBasicShapes contextual rules tied to actual shape geometry
+      if (shapeKind) {
+        const isStar = shapeKind.includes('نجمة') || shapeKind.includes('Star');
+        const isCrescent = shapeKind.includes('هلال') || shapeKind.includes('Crescent');
+        const isScallop = shapeKind.includes('وردة') || shapeKind.includes('Scallop');
+        const isPoly = shapeKind.includes('مضلع') || shapeKind.includes('Polygon');
+        const isCrown = shapeKind.includes('تاج') || shapeKind.includes('Crown');
+        const isTicket = shapeKind.includes('تذكرة') || shapeKind.includes('Ticket');
+
+        if (p.id === 'pointsOrLobes') {
+          if (!isStar && !isScallop && !isPoly && !isCrown) return null;
+          if (isStar) return { ...p, label: 'عدد رؤوس النجمة (3-24)' };
+          if (isScallop) return { ...p, label: 'عدد بتلات الوردة (6-24)' };
+          if (isPoly) return { ...p, label: 'عدد أضلاع المضلع (3-24)' };
+          if (isCrown) return { ...p, label: 'عدد قمم التاج (3-7)' };
+        }
+        if (p.id === 'innerRatio') {
+          if (!isStar && !isCrescent && !isScallop) return null;
+          if (isStar) return { ...p, label: 'عمق زوايا النجمة الداخلية' };
+          if (isCrescent) return { ...p, label: 'نسبة سُمك وتجويف الهلال' };
+          if (isScallop) return { ...p, label: 'عمق تموّج بتلات الوردة' };
+        }
+        if (p.id === 'cornerRadius' && !isTicket) return null;
+      }
+
+      // DecorativeFrameBorder contextual rules
+      if (cornerAccent && p.id === 'accentCount') {
+        const isStars = cornerAccent.includes('نجمات') || cornerAccent.includes('Stars');
+        const isCircles = cornerAccent.includes('ثقوب') || cornerAccent.includes('Circles');
+        if (!isStars && !isCircles) return null;
+        return {
+          ...p,
+          label: isStars ? 'عدد النجمات المفرغة حول الإطار (4-24)' : 'عدد الثقوب الدائرية حول الإطار (4-24)',
+        };
+      }
+
+      // Hide hole diameter when holes are disabled
+      if (p.id === 'holeDiameter' && holeCountVal && (holeCountVal.includes('بدون') || holeCountVal.includes('None'))) {
+        return null;
+      }
+
+      // Hide height for pure circle tags where diameter/width drives both axes
+      if (p.id === 'height' && shapeTypeVal === 'circle') return null;
+
+      // Hide stick controls when stick is disabled
+      if (
+        (p.id === 'stickLength' || p.id === 'stickWidth' || p.id === 'stickEndType' || p.id === 'stickCount') &&
+        (values.addStick === 'لا' || values.addStick === false)
+      ) {
+        return null;
+      }
+
+      return p;
+    };
+
+    const visibleSchema = paramsSchema.map(adaptParam).filter((p): p is ToolParam => p !== null);
+    visibleSchema.forEach((p, idx) => {
       if (ADVANCED_PARAM_IDS.has(p.id) || (core.length >= 4 && idx >= 4)) {
         adv.push(p);
       } else {
@@ -609,7 +674,7 @@ export const DynamicParamsForm: React.FC<DynamicParamsFormProps> = React.memo(({
       return { coreParams: adv.slice(0, 4), advancedParams: adv.slice(4) };
     }
     return { coreParams: core, advancedParams: adv };
-  }, [paramsSchema, ADVANCED_PARAM_IDS]);
+  }, [paramsSchema, ADVANCED_PARAM_IDS, values.shapeKind, values.cornerAccent, values.holeCount, values.shapeType, values.addStick]);
 
   const handleQuickTraceFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -632,6 +697,8 @@ export const DynamicParamsForm: React.FC<DynamicParamsFormProps> = React.memo(({
       if (Array.isArray(payload.luma) && payload.gridW > 4 && payload.gridH > 4) {
         const wMm = Math.max(40, Number(values.width) || 180);
         const hMm = Math.max(20, Math.round((wMm / (payload.aspectRatio || 1)) * 10) / 10);
+        const { PotraceVectorEngine } = await import('../engines/AxisLab_PotraceEngine');
+        registerPotraceEngine(PotraceVectorEngine);
         const potraceResult = PotraceVectorEngine.traceLuminanceGrid(
           payload.luma,
           payload.gridW,
@@ -660,24 +727,29 @@ export const DynamicParamsForm: React.FC<DynamicParamsFormProps> = React.memo(({
         }
       }
 
-      if (!tracedSvg && ImageTracer && typeof ImageTracer.imageToSVG === 'function' && dataUrl) {
-        tracedSvg = await new Promise<string | undefined>((resolve) => {
-          try {
-            ImageTracer.imageToSVG(
-              dataUrl,
-              (svgStr: string) => resolve(svgStr),
-              {
-                ltres: 1,
-                qtres: 1,
-                pathomit: Number(values.turdSize ?? 3),
-                numberofcolors: 2,
-                strokewidth: 1,
-              }
-            );
-          } catch {
-            resolve(undefined);
-          }
-        });
+      if (!tracedSvg && dataUrl) {
+        // @ts-ignore
+        const imageTracerMod = await import('imagetracerjs');
+        const ImageTracer = imageTracerMod?.default ?? imageTracerMod;
+        if (ImageTracer && typeof ImageTracer.imageToSVG === 'function') {
+          tracedSvg = await new Promise<string | undefined>((resolve) => {
+            try {
+              ImageTracer.imageToSVG(
+                dataUrl,
+                (svgStr: string) => resolve(svgStr),
+                {
+                  ltres: 1,
+                  qtres: 1,
+                  pathomit: Number(values.turdSize ?? 3),
+                  numberofcolors: 2,
+                  strokewidth: 1,
+                }
+              );
+            } catch {
+              resolve(undefined);
+            }
+          });
+        }
       }
 
       onChange('threshold', effectiveThreshold);
@@ -2983,6 +3055,72 @@ export const DynamicParamsForm: React.FC<DynamicParamsFormProps> = React.memo(({
                 )}
               </div>
               )}
+
+              {/* Dogbone Fillets (Overcuts) for Finger Joints */}
+              <div className="bg-[#090d16] border border-slate-700/80 rounded-xl p-2.5 space-y-2 shadow-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-6 h-6 rounded-lg bg-sky-500/15 border border-sky-500/40 text-sky-300 flex items-center justify-center text-[11px] shrink-0">
+                      <i className="fa-solid fa-crop-simple"></i>
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold text-slate-100 truncate">
+                        زوايا التفريغ للوصلات (Dogbone Fillets)
+                      </div>
+                      <div className="text-[10px] text-sky-400/90 font-semibold truncate">
+                        توليد تلقائي للتجويفات الدائرية بالزوايا الداخلية 90°
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      const nextEnabled = !(
+                        values.dogboneEnabled === true ||
+                        values.dogboneEnabled === 'نعم' ||
+                        values.dogboneEnabled === 'true'
+                      );
+                      onChange('dogboneEnabled', nextEnabled);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold border transition-all cursor-pointer shrink-0 ${
+                      values.dogboneEnabled === true ||
+                      values.dogboneEnabled === 'نعم' ||
+                      values.dogboneEnabled === 'true'
+                        ? 'bg-sky-500/20 border-sky-400 text-sky-300 shadow-[0_0_10px_rgba(56,189,248,0.25)]'
+                        : 'bg-[#0f172a] border-slate-700 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {values.dogboneEnabled === true ||
+                    values.dogboneEnabled === 'نعم' ||
+                    values.dogboneEnabled === 'true'
+                      ? 'مفعّل ✓'
+                      : 'تفعيل'}
+                  </button>
+                </div>
+
+                {(values.dogboneEnabled === true ||
+                  values.dogboneEnabled === 'نعم' ||
+                  values.dogboneEnabled === 'true') && (
+                  <div className="pt-2 border-t border-slate-800/90">
+                    <div className="flex items-center justify-between text-[10px] text-slate-300 mb-1">
+                      <span>نصف قطر التجويف (Dogbone Radius)</span>
+                      <span className="font-mono text-sky-300">
+                        {Number(values.dogboneRadius ?? 0.8).toFixed(1)} mm
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.2}
+                      max={3.0}
+                      step={0.1}
+                      value={Number(values.dogboneRadius ?? 0.8)}
+                      onChange={(e) => onChange('dogboneRadius', Number(e.target.value))}
+                      className="w-full accent-sky-400 h-1.5 cursor-pointer"
+                    />
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>

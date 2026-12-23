@@ -2,16 +2,36 @@
  * AXIS LAB PRO - Unified CAD/CAM Mathematical Engines Dispatcher
  * يضم كافة المعادلات الهندسية من المحركات التسعة ويولد مخرجات SVG و DXF قياسية
  */
-import opentype from 'opentype.js';
+import type opentype from 'opentype.js';
 export { DynamicProductionEngine, exportDynamicDXF, exportDynamicSVG } from './DynamicProductionEngine';
 import { IslamicPatternsEngine, PatternLibrary } from './AxisLab_IslamicPatternsEngine';
 import { buildSvgAndDxfFromPolylines, ParsedDxfPolyline } from './AxisLab_DxfImporter';
-import { PotraceVectorEngine } from './AxisLab_PotraceEngine';
 import { ExtendedBoxEngines, buildFingerJointBoxDetails } from './AxisLab_ExtendedBoxes';
 import { buildSideWallPegLockPlan, type SideWallPegLockPlan } from './AxisLab_PegLockEngine';
 import { buildBoxHingePlan, buildHingedLidOutline, type BoxHingePlan } from './AxisLab_BoxHingeEngine';
 import { ExpandedCatalogEngines } from './AxisLab_ExpandedCatalogEngine';
-export { IslamicPatternsEngine, PatternLibrary, PotraceVectorEngine, ExtendedBoxEngines, ExpandedCatalogEngines };
+import { NewSectorShapesEngine } from './AxisLab_NewSectorShapesEngine';
+import { normalizeAndOrderCutPaths } from './AxisLab_LaserPathOptimizer';
+export { IslamicPatternsEngine, PatternLibrary, ExtendedBoxEngines, ExpandedCatalogEngines, NewSectorShapesEngine };
+
+type PotraceEngineModule = typeof import('./AxisLab_PotraceEngine').PotraceVectorEngine;
+let registeredPotraceEngine: PotraceEngineModule | null = null;
+let potraceLoadPromise: Promise<PotraceEngineModule> | null = null;
+
+export function registerPotraceEngine(engine: PotraceEngineModule): void {
+  registeredPotraceEngine = engine;
+}
+
+export async function ensurePotraceEngineLoaded(): Promise<PotraceEngineModule> {
+  if (registeredPotraceEngine) return registeredPotraceEngine;
+  if (!potraceLoadPromise) {
+    potraceLoadPromise = import('./AxisLab_PotraceEngine').then((m) => {
+      registeredPotraceEngine = m.PotraceVectorEngine;
+      return m.PotraceVectorEngine;
+    });
+  }
+  return potraceLoadPromise;
+}
 
 export interface EngineOutput {
   svg: string;
@@ -40,6 +60,8 @@ export interface DxfExportItemInput {
   yMm?: number;
   rotationDeg?: number;
   scale?: number;
+  scaleX?: number;
+  scaleY?: number;
   flipX?: boolean;
   flipY?: boolean;
   widthMm: number;
@@ -56,6 +78,12 @@ export interface DxfExportItemInput {
   scorePower?: number;
   scoreSpeed?: number;
   layerMap?: Partial<DxfProcessLayerMap>;
+  preParsedPolylines?: {
+    layer: string;
+    points: [number, number][];
+    closed?: boolean;
+    bulges?: number[];
+  }[];
 }
 
 export interface DxfLayerSummaryEntry {
@@ -78,12 +106,30 @@ const DXF_LAYER_COLORS: Record<string, number> = {
   GUIDE: 3,   // Green (أخضر للإرشاد)
 };
 
+export function sanitizeDxfAsciiText(raw: string): string {
+  return String(raw || '')
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[^\x20-\x7E]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function sanitizeDxfLayerName(rawName: string, fallback = 'CUT'): string {
-  const cleaned = String(rawName || fallback)
+  const safeFallback =
+    String(fallback || 'CUT')
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '')
+      .slice(0, 31) || 'CUT';
+  const cleaned = String(rawName || '')
     .trim()
-    .replace(/[<>/\\";:?*|,=`]/g, '_')
-    .replace(/\s+/g, '_');
-  return cleaned || fallback;
+    .replace(/[^\x20-\x7E]/g, '')
+    .replace(/[<>/\\";:?*|,=`\s]+/g, '_')
+    .replace(/[^A-Za-z0-9_-]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 31)
+    .replace(/_+$/g, '');
+  return cleaned || safeFallback;
 }
 
 export function resolveCanonicalProcess(layerName: string): DxfCanonicalProcess {
@@ -159,8 +205,11 @@ export function convertPathsToDXF(
 
   const commentLines: string[] = [
     '999',
-    'AXIS LAB PRO - Multi-Layer Laser CAD/CAM DXF Output (Units: Millimeters)',
-    ...(options?.headerComments || []).flatMap((c) => ['999', c.replace(/\r?\n/g, ' ')]),
+    'AXIS LAB PRO - Multi-Layer Laser CAD/CAM DXF Output (AutoCAD R12 AC1009, mm)',
+    ...(options?.headerComments || [])
+      .map((c) => sanitizeDxfAsciiText(c))
+      .filter(Boolean)
+      .flatMap((c) => ['999', c]),
   ];
 
   let dxf =
@@ -169,8 +218,6 @@ export function convertPathsToDXF(
       '0', 'SECTION',
       '2', 'HEADER',
       '9', '$ACADVER', '1', 'AC1009',
-      '9', '$INSUNITS', '70', '4',
-      '9', '$MEASUREMENT', '70', '1',
       '9', '$EXTMIN', '10', minX.toFixed(4), '20', minY.toFixed(4), '30', '0.0',
       '9', '$EXTMAX', '10', maxX.toFixed(4), '20', maxY.toFixed(4), '30', '0.0',
       '9', '$LIMMIN', '10', minX.toFixed(4), '20', minY.toFixed(4),
@@ -243,13 +290,13 @@ export function fitPolylineToDxfVertices(
     startIdx: number,
     endIdx: number,
     arcTol: number
-  ): { sweep: number; midIdx: number } | null => {
+  ): { sweep: number; midIdx: number; firstHalfSweep: number } | null => {
     const span = endIdx - startIdx;
-    if (span < 2) return null;
+    if (span < 4) return null; // Require at least 5 vertices (4 segments) so V-angles & tabs stay straight
 
     const idx1 = startIdx;
     const idx2 = startIdx + Math.max(1, Math.floor(span / 3));
-    const idx3 = span === 2 ? endIdx : startIdx + Math.max(2, Math.floor((span * 2) / 3));
+    const idx3 = startIdx + Math.max(2, Math.floor((span * 2) / 3));
 
     const p1 = seq[idx1];
     const p2 = seq[idx2];
@@ -271,12 +318,14 @@ export function fitPolylineToDxfVertices(
     const R = Math.hypot(x1 - cx, y1 - cy);
     if (!Number.isFinite(R) || R < 0.05 || R > 5000) return null;
 
-    const radialTol = Math.max(arcTol, R * 0.0025);
-    const maxAllowedStep = Math.max(45.0, R * 0.85);
+    const radialTol = Math.min(Math.max(arcTol, R * 0.0025), Math.max(0.02, R * 0.015));
+    const maxAllowedStep = Math.max(25.0, R * 0.48);
+    const midIdx = Math.floor((startIdx + endIdx) / 2);
 
     let minStep = Infinity;
     let maxStep = 0;
     let totalSweep = 0;
+    let firstHalfSweep = 0;
     let signDir = 0;
 
     for (let k = startIdx + 1; k <= endIdx; k++) {
@@ -295,12 +344,12 @@ export function fitPolylineToDxfVertices(
       const midY = 0.5 * (pPrev[1] + pk[1]);
       const midDistR = Math.hypot(midX - cx, midY - cy);
       const expectedMidR = Math.sqrt(Math.max(0, R * R - 0.25 * stepLen * stepLen));
-      if (Math.abs(midDistR - expectedMidR) > Math.max(radialTol * 1.5, 0.045)) return null;
+      if (Math.abs(midDistR - expectedMidR) > Math.max(radialTol * 1.25, 0.03)) return null;
 
       const ux = pPrev[0] - cx, uy = pPrev[1] - cy;
       const vx = pk[0] - cx, vy = pk[1] - cy;
       const dAng = Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy);
-      if (Math.abs(dAng) < 1e-4 || Math.abs(dAng) > 0.95) return null;
+      if (Math.abs(dAng) < 1e-4 || Math.abs(dAng) > 0.48) return null;
 
       if (signDir === 0) {
         signDir = dAng > 0 ? 1 : -1;
@@ -308,6 +357,7 @@ export function fitPolylineToDxfVertices(
         return null;
       }
       totalSweep += dAng;
+      if (k <= midIdx) firstHalfSweep += dAng;
 
       if (k < endIdx) {
         const pNext = seq[k + 1];
@@ -316,17 +366,18 @@ export function fitPolylineToDxfVertices(
         const l1 = Math.hypot(v1x, v1y), l2 = Math.hypot(v2x, v2y);
         if (l1 > 1e-4 && l2 > 1e-4) {
           const cosTurn = (v1x * v2x + v1y * v2y) / (l1 * l2);
-          if (cosTurn < 0.75) return null; // Stop at sharp corners > ~41 deg
+          if (cosTurn < 0.89) return null; // Stop at sharp corners > ~27 deg
         }
       }
     }
 
-    if (maxStep > Math.max(minStep * 2.6, 0.6)) return null;
-    if (Math.abs(totalSweep) < 0.025 || Math.abs(totalSweep) > Math.PI * 2 - 1e-3) return null;
+    if (maxStep > Math.max(minStep * 2.2, 0.35)) return null;
+    if (Math.abs(totalSweep) < 0.05 || Math.abs(totalSweep) > Math.PI * 2 - 1e-3) return null;
 
     return {
       sweep: totalSweep,
-      midIdx: Math.floor((startIdx + endIdx) / 2),
+      midIdx,
+      firstHalfSweep,
     };
   };
 
@@ -367,23 +418,24 @@ export function fitPolylineToDxfVertices(
 
     // 2. Greedily fit the longest true circular arc (including 354° circular cake topper heads)
     let bestArcJ = -1;
-    let bestArc: { sweep: number; midIdx: number } | null = null;
+    let bestArc: { sweep: number; midIdx: number; firstHalfSweep: number } | null = null;
     const maxLookahead = Math.min(m - 1, i + 128);
-    for (let j = i + 2; j <= maxLookahead; j++) {
+    for (let j = i + 4; j <= maxLookahead; j++) {
       const fit = tryFitCircleArc(i, j, 0.035);
       if (fit !== null) {
         bestArcJ = j;
         bestArc = fit;
-      } else if (bestArcJ !== -1 && j - bestArcJ > 4) {
+      } else if (bestArcJ !== -1 && j - bestArcJ > 3) {
+        break;
+      } else if (bestArcJ === -1 && j >= i + 6) {
         break;
       }
     }
 
-    if (bestArcJ >= i + 2 && bestArc !== null) {
+    if (bestArcJ >= i + 4 && bestArc !== null) {
       if (Math.abs(bestArc.sweep) > Math.PI * 0.95 && bestArc.midIdx > i && bestArc.midIdx < bestArcJ) {
         // Split reflex circular arcs (> 171°, such as ~354° circular topper heads) into 2 exact < 180° DXF circular arcs
-        const spanTotal = bestArcJ - i;
-        const sweep1 = bestArc.sweep * ((bestArc.midIdx - i) / spanTotal);
+        const sweep1 = bestArc.firstHalfSweep;
         const sweep2 = bestArc.sweep - sweep1;
         out.push({ x: seq[i][0], y: seq[i][1], bulge: Math.tan(sweep1 / 4) });
         out.push({
@@ -413,7 +465,7 @@ export function tryDetectFullCircle(
   closed: boolean
 ): { cx: number; cy: number; radius: number } | null {
   const n = dxfPts.length;
-  if (!closed || n < 12) return null;
+  if (!closed || n < 16) return null;
 
   let minX = Infinity;
   let minY = Infinity;
@@ -435,7 +487,7 @@ export function tryDetectFullCircle(
   const spanX = maxX - minX;
   const spanY = maxY - minY;
   if (spanX < 0.2 || spanY < 0.2) return null;
-  if (Math.abs(spanX - spanY) > Math.max(0.18, Math.max(spanX, spanY) * 0.04)) return null;
+  if (Math.abs(spanX - spanY) > Math.max(0.06, Math.max(spanX, spanY) * 0.008)) return null;
 
   const meanX = sumX / n;
   const meanY = sumY / n;
@@ -480,7 +532,7 @@ export function tryDetectFullCircle(
   const R = sumR / n;
   if (!Number.isFinite(R) || R < 0.1 || R > 5000) return null;
 
-  const radialTol = Math.max(0.045, R * 0.015);
+  const radialTol = Math.max(0.025, R * 0.003);
   const maxChordLen = R * 0.82;
   let totalSweep = 0;
   let signDir = 0;
@@ -500,7 +552,7 @@ export function tryDetectFullCircle(
     while (dAng <= -Math.PI) dAng += Math.PI * 2;
     while (dAng > Math.PI) dAng -= Math.PI * 2;
 
-    if (Math.abs(dAng) > 0.9) return null;
+    if (Math.abs(dAng) > 0.48) return null;
     if (Math.abs(dAng) > 1e-4) {
       if (signDir === 0) signDir = dAng > 0 ? 1 : -1;
       else if (dAng * signDir < -1e-3) return null;
@@ -720,6 +772,142 @@ export function parseDxfPolylines(
       }
       continue;
     }
+    if (inEntities && code === '0' && val === 'ARC') {
+      i += 2;
+      let layer = 'CUT';
+      let cx = 0;
+      let cyDxf = 0;
+      let r = 0;
+      let startDeg = 0;
+      let endDeg = 0;
+      while (i < lines.length - 1 && lines[i] !== '0') {
+        const c = lines[i];
+        const v = lines[i + 1];
+        if (c === '8') layer = v;
+        else if (c === '10') cx = parseFloat(v) || 0;
+        else if (c === '20') cyDxf = parseFloat(v) || 0;
+        else if (c === '40') r = parseFloat(v) || 0;
+        else if (c === '50') startDeg = parseFloat(v) || 0;
+        else if (c === '51') endDeg = parseFloat(v) || 0;
+        i += 2;
+      }
+      if (r > 1e-4) {
+        let sweepDeg = endDeg - startDeg;
+        while (sweepDeg <= 0) sweepDeg += 360;
+        while (sweepDeg > 360) sweepDeg -= 360;
+        const arcLen = ((sweepDeg * Math.PI) / 180) * r;
+        const steps = Math.max(12, Math.min(96, Math.ceil(arcLen / 0.35)));
+        const pts: [number, number][] = [];
+        for (let s = 0; s <= steps; s++) {
+          const ang = ((startDeg + (sweepDeg * s) / steps) * Math.PI) / 180;
+          pts.push([cx + r * Math.cos(ang), -(cyDxf + r * Math.sin(ang))]);
+        }
+        polylines.push({ layer, points: pts, closed: Math.abs(sweepDeg - 360) < 0.01 });
+      }
+      continue;
+    }
+    if (inEntities && code === '0' && val === 'ELLIPSE') {
+      i += 2;
+      let layer = 'CUT';
+      let cx = 0;
+      let cyDxf = 0;
+      let mx = 1;
+      let my = 0;
+      let ratio = 1;
+      let pStart = 0;
+      let pEnd = Math.PI * 2;
+      while (i < lines.length - 1 && lines[i] !== '0') {
+        const c = lines[i];
+        const v = lines[i + 1];
+        if (c === '8') layer = v;
+        else if (c === '10') cx = parseFloat(v) || 0;
+        else if (c === '20') cyDxf = parseFloat(v) || 0;
+        else if (c === '11') mx = parseFloat(v) || 0;
+        else if (c === '21') my = parseFloat(v) || 0;
+        else if (c === '40') ratio = parseFloat(v) || 1;
+        else if (c === '41') pStart = parseFloat(v) || 0;
+        else if (c === '42') pEnd = parseFloat(v) || Math.PI * 2;
+        i += 2;
+      }
+      const majLen = Math.hypot(mx, my);
+      if (majLen > 1e-4 && ratio > 1e-4) {
+        const ux = mx / majLen;
+        const uy = my / majLen;
+        const vx = -uy * majLen * ratio;
+        const vy = ux * majLen * ratio;
+        let sweep = pEnd - pStart;
+        if (sweep <= 0) sweep += Math.PI * 2;
+        const isClosed = Math.abs(sweep - Math.PI * 2) < 0.02;
+        const steps = isClosed ? 64 : Math.max(16, Math.min(96, Math.ceil((sweep / (Math.PI * 2)) * 64)));
+        const pts: [number, number][] = [];
+        const endS = isClosed ? steps - 1 : steps;
+        for (let s = 0; s <= endS; s++) {
+          const t = pStart + (sweep * s) / steps;
+          const x = cx + mx * Math.cos(t) + vx * Math.sin(t);
+          const yDxf = cyDxf + my * Math.cos(t) + vy * Math.sin(t);
+          pts.push([x, -yDxf]);
+        }
+        polylines.push({ layer, points: pts, closed: isClosed });
+      }
+      continue;
+    }
+    if (inEntities && code === '0' && val === 'LWPOLYLINE') {
+      i += 2;
+      let layer = 'CUT';
+      let closed = false;
+      const rawVerts: { x: number; yDxf: number; bulge: number }[] = [];
+      while (i < lines.length - 1 && lines[i] !== '0') {
+        const c = lines[i];
+        const v = lines[i + 1];
+        if (c === '8') layer = v;
+        else if (c === '70') closed = (parseInt(v, 10) & 1) === 1;
+        else if (c === '10') {
+          rawVerts.push({ x: parseFloat(v) || 0, yDxf: 0, bulge: 0 });
+        } else if (c === '20' && rawVerts.length > 0) {
+          rawVerts[rawVerts.length - 1].yDxf = parseFloat(v) || 0;
+        } else if (c === '42' && rawVerts.length > 0) {
+          rawVerts[rawVerts.length - 1].bulge = parseFloat(v) || 0;
+        }
+        i += 2;
+      }
+      if (rawVerts.length >= 2) {
+        const pts: [number, number][] = [];
+        const vCount = rawVerts.length;
+        const segCount = closed ? vCount : vCount - 1;
+        for (let k = 0; k < segCount; k++) {
+          const v1 = rawVerts[k];
+          const v2 = rawVerts[(k + 1) % vCount];
+          pts.push([v1.x, -v1.yDxf]);
+          if (Math.abs(v1.bulge) > 1e-5) {
+            const b = v1.bulge;
+            const dx = v2.x - v1.x;
+            const dy = v2.yDxf - v1.yDxf;
+            const cLen = Math.hypot(dx, dy);
+            if (cLen > 1e-4) {
+              const mx = 0.5 * (v1.x + v2.x);
+              const my = 0.5 * (v1.yDxf + v2.yDxf);
+              const factor = (1 - b * b) / (4 * b);
+              const cx = mx - dy * factor;
+              const cy = my + dx * factor;
+              const radius = Math.hypot(v1.x - cx, v1.yDxf - cy);
+              const startAng = Math.atan2(v1.yDxf - cy, v1.x - cx);
+              const sweep = 4 * Math.atan(b);
+              const steps = Math.max(12, Math.min(64, Math.ceil((Math.abs(sweep) * radius) / 0.25)));
+              for (let s = 1; s < steps; s++) {
+                const ang = startAng + (sweep * s) / steps;
+                pts.push([cx + radius * Math.cos(ang), -(cy + radius * Math.sin(ang))]);
+              }
+            }
+          }
+        }
+        if (!closed) {
+          const lastV = rawVerts[vCount - 1];
+          pts.push([lastV.x, -lastV.yDxf]);
+        }
+        polylines.push({ layer, points: pts, closed });
+      }
+      continue;
+    }
     if (inEntities && code === '0' && val === 'LINE') {
       i += 2;
       let layer = 'CUT';
@@ -737,45 +925,85 @@ export function parseDxfPolylines(
         else if (c === '21') y2 = -(parseFloat(v) || 0);
         i += 2;
       }
-      rawSegments.push({ layer, x1, y1, x2, y2 });
+      if (Math.hypot(x2 - x1, y2 - y1) > 1e-4) {
+        rawSegments.push({ layer, x1, y1, x2, y2 });
+      }
       continue;
     }
     i += 2;
   }
 
-  // Chain contiguous LINE segments into connected polylines
+  // Chain unordered contiguous LINE segments (both forward and reversed) per layer
   if (rawSegments.length > 0) {
-    let currentLayer = rawSegments[0].layer;
-    let currentPts: [number, number][] = [
-      [rawSegments[0].x1, rawSegments[0].y1],
-      [rawSegments[0].x2, rawSegments[0].y2],
-    ];
-    for (let k = 1; k < rawSegments.length; k++) {
-      const seg = rawSegments[k];
-      const lastPt = currentPts[currentPts.length - 1];
-      if (seg.layer === currentLayer && Math.hypot(seg.x1 - lastPt[0], seg.y1 - lastPt[1]) < 1e-2) {
-        currentPts.push([seg.x2, seg.y2]);
-      } else {
-        const firstPt = currentPts[0];
-        const isClosed =
-          currentPts.length > 3 && Math.hypot(lastPt[0] - firstPt[0], lastPt[1] - firstPt[1]) < 1e-2;
-        if (isClosed) currentPts.pop();
-        polylines.push({ layer: currentLayer, points: currentPts, closed: isClosed });
-        currentLayer = seg.layer;
-        currentPts = [
-          [seg.x1, seg.y1],
-          [seg.x2, seg.y2],
-        ];
+    const byLayer = new Map<string, { x1: number; y1: number; x2: number; y2: number; used: boolean }[]>();
+    for (const seg of rawSegments) {
+      let arr = byLayer.get(seg.layer);
+      if (!arr) {
+        arr = [];
+        byLayer.set(seg.layer, arr);
       }
+      arr.push({ x1: seg.x1, y1: seg.y1, x2: seg.x2, y2: seg.y2, used: false });
     }
-    if (currentPts.length >= 2) {
-      const firstPt = currentPts[0];
-      const lastPt = currentPts[currentPts.length - 1];
-      const isClosed =
-        currentPts.length > 3 && Math.hypot(lastPt[0] - firstPt[0], lastPt[1] - firstPt[1]) < 1e-2;
-      if (isClosed) currentPts.pop();
-      polylines.push({ layer: currentLayer, points: currentPts, closed: isClosed });
-    }
+    const tol = 0.02;
+    byLayer.forEach((segs, layer) => {
+      for (let sIdx = 0; sIdx < segs.length; sIdx++) {
+        if (segs[sIdx].used) continue;
+        segs[sIdx].used = true;
+        const pts: [number, number][] = [
+          [segs[sIdx].x1, segs[sIdx].y1],
+          [segs[sIdx].x2, segs[sIdx].y2],
+        ];
+        // Extend forward
+        let extended = true;
+        while (extended) {
+          extended = false;
+          const tail = pts[pts.length - 1];
+          for (let j = 0; j < segs.length; j++) {
+            const sg = segs[j];
+            if (sg.used) continue;
+            if (Math.hypot(sg.x1 - tail[0], sg.y1 - tail[1]) <= tol) {
+              sg.used = true;
+              pts.push([sg.x2, sg.y2]);
+              extended = true;
+              break;
+            }
+            if (Math.hypot(sg.x2 - tail[0], sg.y2 - tail[1]) <= tol) {
+              sg.used = true;
+              pts.push([sg.x1, sg.y1]);
+              extended = true;
+              break;
+            }
+          }
+        }
+        // Extend backward
+        extended = true;
+        while (extended) {
+          extended = false;
+          const head = pts[0];
+          for (let j = 0; j < segs.length; j++) {
+            const sg = segs[j];
+            if (sg.used) continue;
+            if (Math.hypot(sg.x2 - head[0], sg.y2 - head[1]) <= tol) {
+              sg.used = true;
+              pts.unshift([sg.x1, sg.y1]);
+              extended = true;
+              break;
+            }
+            if (Math.hypot(sg.x1 - head[0], sg.y1 - head[1]) <= tol) {
+              sg.used = true;
+              pts.unshift([sg.x2, sg.y2]);
+              extended = true;
+              break;
+            }
+          }
+        }
+        const firstPt = pts[0];
+        const lastPt = pts[pts.length - 1];
+        const isClosed = pts.length > 3 && Math.hypot(lastPt[0] - firstPt[0], lastPt[1] - firstPt[1]) <= tol;
+        if (isClosed) pts.pop();
+        polylines.push({ layer, points: pts, closed: isClosed });
+      }
+    });
   }
 
   return polylines;
@@ -905,6 +1133,21 @@ export function extractDxfPolylinesFromSvg(
         if (idx >= tokens.length) return 0;
         const val = parseFloat(tokens[idx++]);
         return Number.isFinite(val) ? val : 0;
+      };
+      // SVG arc flags (large-arc-flag / sweep-flag) may be packed directly without spaces (e.g. "0120")
+      const nextFlag = (): boolean => {
+        if (idx >= tokens.length) return false;
+        const tok = tokens[idx];
+        if (/^[01]$/.test(tok)) {
+          idx++;
+          return tok === '1';
+        }
+        if (/^[01][01.+\-]/.test(tok) || /^[01]\d/.test(tok)) {
+          const flag = tok[0] === '1';
+          tokens[idx] = tok.slice(1);
+          return flag;
+        }
+        return nextNum() !== 0;
       };
 
       let cmd = '';
@@ -1061,8 +1304,8 @@ export function extractDxfPolylinesFromSvg(
             let rx = Math.abs(nextNum());
             let ry = Math.abs(nextNum());
             const xAxisRotDeg = nextNum();
-            const largeArcFlag = nextNum() !== 0;
-            const sweepFlag = nextNum() !== 0;
+            const largeArcFlag = nextFlag();
+            const sweepFlag = nextFlag();
             const x = cmd === 'a' ? curX + nextNum() : nextNum();
             const y = cmd === 'a' ? curY + nextNum() : nextNum();
 
@@ -1171,12 +1414,28 @@ export function extractDxfPolylinesFromSvg(
       const styleAttr = (geom.getAttribute('style') || '').toLowerCase();
       const dataLayer = (geom.getAttribute('data-layer') || '').toUpperCase();
 
-      if ((fill === '#121212' || fill === '#18181b') && (!stroke || stroke === 'none') && !cls.includes('cut') && !cls.includes('score') && !cls.includes('engrave')) {
+      const displayAttr = (geom.getAttribute('display') || '').toLowerCase();
+      const visAttr = (geom.getAttribute('visibility') || '').toLowerCase();
+      const opacityAttr = geom.getAttribute('opacity');
+      if (
+        displayAttr === 'none' ||
+        visAttr === 'hidden' ||
+        (opacityAttr !== null && parseFloat(opacityAttr) === 0) ||
+        (stroke === 'none' && fill === 'none') ||
+        styleAttr.includes('display:none') ||
+        styleAttr.includes('display: none') ||
+        styleAttr.includes('visibility:hidden') ||
+        styleAttr.includes('visibility: hidden')
+      ) {
+        return;
+      }
+
+      if (!dataLayer && (fill === '#121212' || fill === '#18181b') && (!stroke || stroke === 'none') && !cls.includes('cut') && !cls.includes('score') && !cls.includes('engrave')) {
         return;
       }
 
       let layer: DxfCanonicalProcess = 'CUT';
-      if (dataLayer === 'SCORE' || cls.includes('score') || cls.includes('fold') || stroke.includes('3b82f6') || stroke === 'blue' || styleAttr.includes('3b82f6')) {
+      if (dataLayer === 'SCORE' || cls.includes('score') || cls.includes('fold') || stroke.includes('3b82f6') || stroke.includes('10b981') || stroke === 'blue' || styleAttr.includes('3b82f6')) {
         layer = 'SCORE';
       } else if (dataLayer === 'ENGRAVE' || cls.includes('engrave') || cls.includes('etch') || stroke.includes('f59e0b') || fill.includes('f59e0b')) {
         layer = 'ENGRAVE';
@@ -1193,15 +1452,18 @@ export function extractDxfPolylinesFromSvg(
         return [nx - vbCx, ny - vbCy];
       };
 
-      // 1. Exact analytic corners for <rect>
+      // 1. Exact analytic corners (and exact arc corners when rounded) for <rect>
       if (tag === 'rect') {
         const x = parseFloat(geom.getAttribute('x') || '0') || 0;
         const y = parseFloat(geom.getAttribute('y') || '0') || 0;
         const w = parseFloat(geom.getAttribute('width') || '0') || 0;
         const h = parseFloat(geom.getAttribute('height') || '0') || 0;
-        const rx = parseFloat(geom.getAttribute('rx') || geom.getAttribute('ry') || '0') || 0;
+        const rawRx = parseFloat(geom.getAttribute('rx') || '0') || 0;
+        const rawRy = parseFloat(geom.getAttribute('ry') || '0') || 0;
+        const rx = Math.min(w * 0.5, rawRx > 0 ? rawRx : rawRy);
+        const ry = Math.min(h * 0.5, rawRy > 0 ? rawRy : rawRx);
         if (w <= 0.05 || h <= 0.05) return;
-        if (rx <= 1e-3) {
+        if (rx <= 1e-3 || ry <= 1e-3) {
           polylines.push({
             layer,
             closed: true,
@@ -1214,6 +1476,22 @@ export function extractDxfPolylinesFromSvg(
           });
           return;
         }
+        const pts: [number, number][] = [];
+        const corners: Array<[number, number, number]> = [
+          [x + w - rx, y + ry, -Math.PI / 2],
+          [x + w - rx, y + h - ry, 0],
+          [x + rx, y + h - ry, Math.PI / 2],
+          [x + rx, y + ry, Math.PI],
+        ];
+        const segs = 12;
+        for (const [cx, cy, a0] of corners) {
+          for (let s = 0; s <= segs; s++) {
+            const a = a0 + (s / segs) * (Math.PI / 2);
+            pts.push(applyMatrix(cx + rx * Math.cos(a), cy + ry * Math.sin(a)));
+          }
+        }
+        polylines.push({ layer, closed: true, points: pts });
+        return;
       }
 
       // 1b. Exact analytic trigonometry for <circle> and <ellipse>
@@ -1453,7 +1731,7 @@ export function buildMultiLayerCanvasDXF(
   };
 
   const layerSummaryMap = new Map<string, DxfLayerSummaryEntry>();
-  const finalPaths: { layer: string; aciColor: number; points: [number, number][]; closed?: boolean }[] = [];
+  const finalPaths: { layer: string; aciColor: number; points: [number, number][]; closed?: boolean; bulges?: number[] }[] = [];
 
   const registerLayerEntry = (
     layerName: string,
@@ -1514,6 +1792,21 @@ export function buildMultiLayerCanvasDXF(
           speedMmPerSec: 0,
         };
 
+    const halfW = sheetW / 2;
+    const halfH = sheetH / 2;
+    const occupiedSheetIndices = new Set<number>([0]);
+    const sheetPitch = sheetW + 60;
+    for (const it of items) {
+      const cx = Number(it.xMm) || 0;
+      if (cx > halfW + 1) {
+        const sIdx = Math.max(0, Math.round(cx / sheetPitch));
+        occupiedSheetIndices.add(sIdx);
+      } else if (cx < -halfW - 1) {
+        const sIdx = Math.round(cx / sheetPitch);
+        occupiedSheetIndices.add(sIdx);
+      }
+    }
+    const sortedSheets = Array.from(occupiedSheetIndices).sort((a, b) => a - b);
     registerLayerEntry(
       guideInfo.layerName,
       'GUIDE',
@@ -1523,35 +1816,38 @@ export function buildMultiLayerCanvasDXF(
       0,
       0,
       primaryItem?.materialPresetName || 'لوح الخامة',
-      4
+      sortedSheets.length
     );
-
-    const halfW = sheetW / 2;
-    const halfH = sheetH / 2;
-    finalPaths.push({
-      layer: guideInfo.layerName,
-      aciColor: guideInfo.aciColor,
-      points: [
-        [-halfW, -halfH],
-        [halfW, -halfH],
-        [halfW, halfH],
-        [-halfW, halfH],
-      ],
-      closed: true,
-    });
+    for (const sIdx of sortedSheets) {
+      const offsetX = sIdx * sheetPitch;
+      finalPaths.push({
+        layer: guideInfo.layerName,
+        aciColor: guideInfo.aciColor,
+        points: [
+          [offsetX - halfW, -halfH],
+          [offsetX + halfW, -halfH],
+          [offsetX + halfW, halfH],
+          [offsetX - halfW, halfH],
+        ],
+        closed: true,
+      });
+    }
   }
 
   items.forEach((item) => {
-    let polylines = parseDxfPolylines(item.dxf);
+    const usedPreParsed = Boolean(item.preParsedPolylines && item.preParsedPolylines.length > 0);
+    let polylines: { layer: string; points: [number, number][]; closed?: boolean; bulges?: number[] }[] =
+      usedPreParsed
+        ? item.preParsedPolylines!
+        : parseDxfPolylines(item.dxf);
     if (polylines.length === 0 && item.svg) {
       polylines = extractDxfPolylinesFromSvg(item.svg);
     }
     if (polylines.length === 0) {
-      const isRotated90 = Math.abs((Number(item.rotationDeg) || 0) % 180) === 90;
       const rawW = Math.max(2, Number(item.widthMm) || 100);
       const rawH = Math.max(2, Number(item.heightMm) || 100);
-      const localHalfW = (isRotated90 ? rawH : rawW) / 2;
-      const localHalfH = (isRotated90 ? rawW : rawH) / 2;
+      const localHalfW = rawW / 2;
+      const localHalfH = rawH / 2;
       polylines = [
         {
           layer: 'CUT',
@@ -1565,7 +1861,30 @@ export function buildMultiLayerCanvasDXF(
         },
       ];
     }
-    const scale = Number(item.scale) || 1;
+    let pivotX = 0;
+    let pivotY = 0;
+    if (!usedPreParsed && polylines.length > 0) {
+      let bMinX = Infinity;
+      let bMinY = Infinity;
+      let bMaxX = -Infinity;
+      let bMaxY = -Infinity;
+      for (const poly of polylines) {
+        for (const [px, py] of poly.points) {
+          if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+          if (px < bMinX) bMinX = px;
+          if (py < bMinY) bMinY = py;
+          if (px > bMaxX) bMaxX = px;
+          if (py > bMaxY) bMaxY = py;
+        }
+      }
+      if (Number.isFinite(bMinX) && Number.isFinite(bMaxX)) {
+        pivotX = (bMinX + bMaxX) / 2;
+        pivotY = (bMinY + bMaxY) / 2;
+      }
+    }
+    const baseScale = Number.isFinite(Number(item.scale)) && Number(item.scale) > 0 ? Number(item.scale) : 1;
+    const scaleX = Number.isFinite(Number(item.scaleX)) && Number(item.scaleX) > 0 ? Number(item.scaleX) : baseScale;
+    const scaleY = Number.isFinite(Number(item.scaleY)) && Number(item.scaleY) > 0 ? Number(item.scaleY) : baseScale;
     const flipSignX = item.flipX ? -1 : 1;
     const flipSignY = item.flipY ? -1 : 1;
     const rad = ((Number(item.rotationDeg) || 0) * Math.PI) / 180;
@@ -1573,10 +1892,12 @@ export function buildMultiLayerCanvasDXF(
     const sinA = Math.sin(rad);
     const tx = Number(item.xMm) || 0;
     const ty = Number(item.yMm) || 0;
+    // Flipping exactly one axis inverts arc bulge handedness
+    const invertBulge = flipSignX * flipSignY < 0;
 
     const transformPt = (px: number, py: number): [number, number] => {
-      const sx = px * scale * flipSignX;
-      const sy = py * scale * flipSignY;
+      const sx = (px - pivotX) * scaleX * flipSignX;
+      const sy = (py - pivotY) * scaleY * flipSignY;
       const rx = sx * cosA - sy * sinA;
       const ry = sx * sinA + sy * cosA;
       return [rx + tx, ry + ty];
@@ -1603,17 +1924,23 @@ export function buildMultiLayerCanvasDXF(
         aciColor: info.aciColor,
         points: poly.points.map(([px, py]) => transformPt(px, py)),
         closed: poly.closed,
+        bulges: poly.bulges
+          ? poly.bulges.map((b) => (invertBulge ? -b : b))
+          : undefined,
       });
     });
   });
 
+  const orderedFinalPaths = normalizeAndOrderCutPaths(
+    finalPaths.map((fp) => ({ ...fp, closed: Boolean(fp.closed) }))
+  );
   const layerSummary = Array.from(layerSummaryMap.values());
 
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
-  finalPaths.forEach((p) => {
+  orderedFinalPaths.forEach((p) => {
     p.points.forEach(([x, y]) => {
       const dy = -y;
       if (!Number.isFinite(x) || !Number.isFinite(dy)) return;
@@ -1632,10 +1959,12 @@ export function buildMultiLayerCanvasDXF(
 
   const headerComments: string[] = [
     '999',
-    `AXIS LAB PRO - Multi-Layer DXF Export | Items: ${items.length} | Sheet: ${sheetW}x${sheetH}mm`,
+    `AXIS LAB PRO - Multi-Layer DXF Export (AutoCAD R12 AC1009, mm) | Items: ${items.length} | Sheet: ${sheetW}x${sheetH}mm`,
     ...layerSummary.flatMap((entry) => [
       '999',
-      `LAYER [${entry.layerName}] -> Process: ${entry.canonicalProcess} | Material: ${entry.materialName} | Power: ${entry.powerPercent}% | Speed: ${entry.speedMmPerSec}mm/s | ACI Color: ${entry.aciColor}`,
+      sanitizeDxfAsciiText(
+        `LAYER [${entry.layerName}] Process: ${entry.canonicalProcess} | Power: ${entry.powerPercent}% | Speed: ${entry.speedMmPerSec}mm/s | ACI: ${entry.aciColor}`
+      ),
     ]),
   ];
 
@@ -1648,8 +1977,6 @@ export function buildMultiLayerCanvasDXF(
       '0', 'SECTION',
       '2', 'HEADER',
       '9', '$ACADVER', '1', 'AC1009',
-      '9', '$INSUNITS', '70', '4',
-      '9', '$MEASUREMENT', '70', '1',
       '9', '$EXTMIN', '10', minX.toFixed(4), '20', minY.toFixed(4), '30', '0.0',
       '9', '$EXTMAX', '10', maxX.toFixed(4), '20', maxY.toFixed(4), '30', '0.0',
       '9', '$LIMMIN', '10', minX.toFixed(4), '20', minY.toFixed(4),
@@ -1690,8 +2017,41 @@ export function buildMultiLayerCanvasDXF(
 
   dxf += '0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n';
 
-  finalPaths.forEach((p) => {
-    dxf += serializePolylineWithLinesAndArcs(p.layer, p.aciColor, p.points, Boolean(p.closed));
+  orderedFinalPaths.forEach((p) => {
+    if (p.bulges && p.bulges.some((b) => Math.abs(b) > 1e-5)) {
+      const polyFlag = p.closed ? 1 : 0;
+      const chunks: string[] = [
+        '0', 'POLYLINE',
+        '8', p.layer,
+        '62', String(p.aciColor),
+        '66', '1',
+        '10', '0.0',
+        '20', '0.0',
+        '30', '0.0',
+        '70', String(polyFlag),
+      ];
+      for (let i = 0; i < p.points.length; i++) {
+        const [x, y] = p.points[i];
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        chunks.push(
+          '0', 'VERTEX',
+          '8', p.layer,
+          '62', String(p.aciColor),
+          '10', x.toFixed(4),
+          '20', (-y).toFixed(4),
+          '30', '0.0'
+        );
+        const b = p.bulges[i] ?? 0;
+        if (Math.abs(b) > 1e-5 && Number.isFinite(b)) {
+          // Flipping Y (screen Y-down -> DXF Y-up) reverses arc bulge handedness
+          chunks.push('42', (-b).toFixed(6));
+        }
+      }
+      chunks.push('0', 'SEQEND', '8', p.layer);
+      dxf += chunks.join('\n') + '\n';
+    } else {
+      dxf += serializePolylineWithLinesAndArcs(p.layer, p.aciColor, p.points, Boolean(p.closed));
+    }
   });
 
   dxf += '0\nENDSEC\n0\nEOF\n';
@@ -2293,11 +2653,12 @@ export class BoxMakerEngine {
     };
 
     if (role === 'bottom_top') {
-      // Yields all 4 corner cubes: inner core spans [ox+t, ox+W-t] x [oy+t, oy+H-t] with outward odd comb fingers
-      appendSide(this.traceCombSide(ox, oy, ox + outerW, oy, jd, tabsX, 'male_odd', kerf, t, t, false, false, false));
-      appendSide(this.traceCombSide(ox + outerW, oy, ox + outerW, oy + outerH, jd, tabsY, 'male_odd', kerf, t, t, false, false, false));
-      appendSide(this.traceCombSide(ox + outerW, oy + outerH, ox, oy + outerH, jd, tabsX, 'male_odd', kerf, t, t, false, false, false));
-      appendSide(this.traceCombSide(ox, oy + outerH, ox, oy, jd, tabsY, 'male_odd', kerf, t, t, false, false, false));
+      // Yields all 4 corner cubes: use max(t, jd) so positive fingerDepthAllowance never crosses adjacent slot bottoms at corners
+      const btInset = Math.max(t, jd);
+      appendSide(this.traceCombSide(ox, oy, ox + outerW, oy, jd, tabsX, 'male_odd', kerf, btInset, btInset, false, false, false));
+      appendSide(this.traceCombSide(ox + outerW, oy, ox + outerW, oy + outerH, jd, tabsY, 'male_odd', kerf, btInset, btInset, false, false, false));
+      appendSide(this.traceCombSide(ox + outerW, oy + outerH, ox, oy + outerH, jd, tabsX, 'male_odd', kerf, btInset, btInset, false, false, false));
+      appendSide(this.traceCombSide(ox, oy + outerH, ox, oy, jd, tabsY, 'male_odd', kerf, btInset, btInset, false, false, false));
     } else if (role === 'front_back') {
       // Owns all 4 corner cubes: top/bottom have female_even (flush corners), left/right have male_odd with outward corner tabs
       const topProfile: CombEdgeProfile = isTopFlat ? 'flat_outer' : 'female_even';
@@ -2961,19 +3322,37 @@ export class Joinery2DEngine {
       </g>
     </svg>`;
 
+    const tSlotPts: [number, number][] = [
+      [0, 0],
+      [cx - bd / 2, 0],
+      [cx - bd / 2, nutY],
+      [cx - nw / 2, nutY],
+      [cx - nw / 2, nutY + nt],
+      [cx - bd / 2, nutY + nt],
+      [cx - bd / 2, boltDepth],
+      [cx + bd / 2, boltDepth],
+      [cx + bd / 2, nutY + nt],
+      [cx + nw / 2, nutY + nt],
+      [cx + nw / 2, nutY],
+      [cx + bd / 2, nutY],
+      [cx + bd / 2, 0],
+      [w, 0],
+      [w, h],
+      [0, h],
+    ];
+    const boltHolePts: [number, number][] = Array.from({ length: 36 }, (_, idx) => {
+      const a = (idx / 36) * Math.PI * 2;
+      return [cx + (bd / 2) * Math.cos(a), mateY + mateH / 2 + (bd / 2) * Math.sin(a)] as [number, number];
+    });
+    const slot1X = w * 0.2 - slotW / 2;
+    const slot2X = w * 0.65 - slotW / 2;
+    const slotTopY = mateY + mateH / 2 - t;
+    const slotLen = w * 0.15;
+
     return {
       svg,
       dxf: convertPathsToDXF([
-        {
-          layer: 'CUT',
-          points: [
-            [0, 0],
-            [w, 0],
-            [w, h],
-            [0, h],
-          ],
-          closed: true,
-        },
+        { layer: 'CUT', points: tSlotPts, closed: true },
         {
           layer: 'CUT',
           points: [
@@ -2984,11 +3363,32 @@ export class Joinery2DEngine {
           ],
           closed: true,
         },
+        { layer: 'CUT', points: boltHolePts, closed: true },
+        {
+          layer: 'CUT',
+          points: [
+            [slot1X, slotTopY],
+            [slot1X + slotLen, slotTopY],
+            [slot1X + slotLen, slotTopY + slotW],
+            [slot1X, slotTopY + slotW],
+          ],
+          closed: true,
+        },
+        {
+          layer: 'CUT',
+          points: [
+            [slot2X, slotTopY],
+            [slot2X + slotLen, slotTopY],
+            [slot2X + slotLen, slotTopY + slotW],
+            [slot2X, slotTopY + slotW],
+          ],
+          closed: true,
+        },
       ]),
       widthMm: w,
       heightMm: Math.round(mateY + mateH),
       partsCount: 2,
-      cutPathLengthMm: Math.round((w + h) * 4),
+      cutPathLengthMm: Math.round((w + h) * 4 + Math.PI * bd + slotLen * 4),
     };
   }
 }
@@ -3071,30 +3471,145 @@ export class ArchAndStandEngine {
       </g>
     </svg>`;
 
-    const extractedArchPolys = extractDxfPolylinesFromSvg(svg);
+    const dxfArchPaths: { layer: string; points: [number, number][]; closed?: boolean }[] = [
+      { layer: 'CUT', points: ArchAndStandEngine.sampleSimplePath(pathD), closed: true },
+    ];
+    const mkCirclePts = (cx: number, cy: number, r: number): [number, number][] =>
+      Array.from({ length: 36 }, (_, idx) => {
+        const a = (idx / 36) * Math.PI * 2;
+        return [cx + r * Math.cos(a), cy + r * Math.sin(a)] as [number, number];
+      });
+    if (holeType === 'one') {
+      dxfArchPaths.push({ layer: 'CUT', points: mkCirclePts(w / 2, margin + holeR + 12, holeR), closed: true });
+    }
+    if (holeType === 'two' || holeType === 'four') {
+      dxfArchPaths.push({ layer: 'CUT', points: mkCirclePts(margin + holeR + 10, h * 0.35, holeR), closed: true });
+      dxfArchPaths.push({ layer: 'CUT', points: mkCirclePts(w - margin - holeR - 10, h * 0.35, holeR), closed: true });
+    }
+    if (holeType === 'four') {
+      dxfArchPaths.push({ layer: 'CUT', points: mkCirclePts(margin + holeR + 10, h - margin - holeR, holeR), closed: true });
+      dxfArchPaths.push({ layer: 'CUT', points: mkCirclePts(w - margin - holeR - 10, h - margin - holeR, holeR), closed: true });
+    }
+    if (hasBaseSlot) {
+      const sw = w * 0.35;
+      const sx = (w - sw) / 2;
+      const sy = h - 10;
+      dxfArchPaths.push({
+        layer: 'CUT',
+        points: [
+          [sx, sy],
+          [sx + sw, sy],
+          [sx + sw, sy + 3],
+          [sx, sy + 3],
+        ],
+        closed: true,
+      });
+    }
     return {
       svg,
-      dxf: convertPathsToDXF(
-        extractedArchPolys.length > 0
-          ? extractedArchPolys
-          : [
-              {
-                layer: 'CUT',
-                points: [
-                  [0, 0],
-                  [w, 0],
-                  [w, h],
-                  [0, h],
-                ],
-                closed: true,
-              },
-            ]
-      ),
+      dxf: convertPathsToDXF(dxfArchPaths),
       widthMm: w,
       heightMm: h,
       partsCount: 1,
       cutPathLengthMm: Math.round((w + h) * 2.2),
     };
+  }
+
+  private static sampleSimplePath(dAttr: string): [number, number][] {
+    const tokens = dAttr.match(/[a-zA-Z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g);
+    if (!tokens || tokens.length === 0) return [];
+    const pts: [number, number][] = [];
+    let i = 0;
+    let cmd = '';
+    let cx = 0;
+    let cy = 0;
+    let sx = 0;
+    let sy = 0;
+    const num = () => parseFloat(tokens[i++]);
+    const push = (x: number, y: number) => {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      if (pts.length > 0 && Math.hypot(x - pts[pts.length - 1][0], y - pts[pts.length - 1][1]) < 1e-4) return;
+      pts.push([x, y]);
+    };
+    while (i < tokens.length) {
+      if (/^[a-zA-Z]$/.test(tokens[i])) cmd = tokens[i++];
+      if (cmd === 'M' || cmd === 'L') {
+        const x = num();
+        const y = num();
+        if (cmd === 'M') {
+          sx = x;
+          sy = y;
+        }
+        cx = x;
+        cy = y;
+        push(x, y);
+        if (cmd === 'M') cmd = 'L';
+      } else if (cmd === 'C') {
+        const x1 = num(), y1 = num(), x2 = num(), y2 = num(), x = num(), y = num();
+        const steps = 20;
+        for (let s = 1; s <= steps; s++) {
+          const u = s / steps;
+          const v = 1 - u;
+          push(
+            v * v * v * cx + 3 * v * v * u * x1 + 3 * v * u * u * x2 + u * u * u * x,
+            v * v * v * cy + 3 * v * v * u * y1 + 3 * v * u * u * y2 + u * u * u * y
+          );
+        }
+        cx = x;
+        cy = y;
+      } else if (cmd === 'A') {
+        let rx = Math.abs(num()), ry = Math.abs(num());
+        const rot = (num() * Math.PI) / 180;
+        const largeArc = num() ? 1 : 0;
+        const sweepFlag = num() ? 1 : 0;
+        const x2 = num(), y2 = num();
+        if (rx < 1e-6 || ry < 1e-6) {
+          cx = x2;
+          cy = y2;
+          push(x2, y2);
+        } else {
+          const cosR = Math.cos(rot), sinR = Math.sin(rot);
+          const dx2 = (cx - x2) / 2, dy2 = (cy - y2) / 2;
+          const x1p = cosR * dx2 + sinR * dy2;
+          const y1p = -sinR * dx2 + cosR * dy2;
+          const lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+          if (lambda > 1) {
+            const sc = Math.sqrt(lambda);
+            rx *= sc;
+            ry *= sc;
+          }
+          const rx2 = rx * rx, ry2 = ry * ry;
+          const x1p2 = x1p * x1p, y1p2 = y1p * y1p;
+          const sign = largeArc === sweepFlag ? -1 : 1;
+          const sq = Math.max(0, (rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2) / (rx2 * y1p2 + ry2 * x1p2));
+          const coef = sign * Math.sqrt(sq);
+          const cxp = coef * ((rx * y1p) / ry);
+          const cyp = coef * (-(ry * x1p) / rx);
+          const acx = cosR * cxp - sinR * cyp + (cx + x2) / 2;
+          const acy = sinR * cxp + cosR * cyp + (cy + y2) / 2;
+          const ux = (x1p - cxp) / rx, uy = (y1p - cyp) / ry;
+          const vx = (-x1p - cxp) / rx, vy = (-y1p - cyp) / ry;
+          const theta1 = Math.atan2(uy, ux);
+          let dTheta = Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+          if (!sweepFlag && dTheta > 0) dTheta -= Math.PI * 2;
+          if (sweepFlag && dTheta < 0) dTheta += Math.PI * 2;
+          const steps = Math.max(12, Math.ceil((Math.abs(dTheta) * Math.max(rx, ry)) / 1.5));
+          for (let s = 1; s <= steps; s++) {
+            const th = theta1 + (dTheta * s) / steps;
+            const px = rx * Math.cos(th), py = ry * Math.sin(th);
+            push(cosR * px - sinR * py + acx, sinR * px + cosR * py + acy);
+          }
+          cx = x2;
+          cy = y2;
+        }
+      } else if (cmd === 'Z' || cmd === 'z') {
+        cx = sx;
+        cy = sy;
+      } else {
+        i++;
+      }
+    }
+    return pts;
   }
 
   static generateSmartStand(params: Record<string, any>): EngineOutput {
@@ -3154,30 +3669,42 @@ export class ArchAndStandEngine {
       </g>
     </svg>`;
 
+    const rr = Math.min(6, baseW / 2, baseDepth / 2);
+    const roundedBasePts: [number, number][] = [];
+    const corners: [number, number, number][] = [
+      [baseX + baseW - rr, baseY + rr, -Math.PI / 2],
+      [baseX + baseW - rr, baseY + baseDepth - rr, 0],
+      [baseX + rr, baseY + baseDepth - rr, Math.PI / 2],
+      [baseX + rr, baseY + rr, Math.PI],
+    ];
+    for (const [ccx, ccy, startA] of corners) {
+      for (let s = 0; s <= 6; s++) {
+        const a = startA + (s / 6) * (Math.PI / 2);
+        roundedBasePts.push([ccx + rr * Math.cos(a), ccy + rr * Math.sin(a)]);
+      }
+    }
+    const standDxfPaths: { layer: string; points: [number, number][]; closed?: boolean }[] = [
+      { layer: 'CUT', points: ArchAndStandEngine.sampleSimplePath(fullTopPath), closed: true },
+      { layer: 'CUT', points: roundedBasePts, closed: true },
+    ];
+    tabs.forEach((tab) => {
+      const sw = tab.w - kerf;
+      const sh = t - kerf;
+      standDxfPaths.push({
+        layer: 'CUT',
+        points: [
+          [tab.x, slotY],
+          [tab.x + sw, slotY],
+          [tab.x + sw, slotY + sh],
+          [tab.x, slotY + sh],
+        ],
+        closed: true,
+      });
+    });
+
     return {
       svg,
-      dxf: convertPathsToDXF([
-        {
-          layer: 'CUT',
-          points: [
-            [0, 0],
-            [w, 0],
-            [w, h],
-            [0, h],
-          ],
-          closed: true,
-        },
-        {
-          layer: 'CUT',
-          points: [
-            [baseX, baseY],
-            [baseX + baseW, baseY],
-            [baseX + baseW, baseY + baseDepth],
-            [baseX, baseY + baseDepth],
-          ],
-          closed: true,
-        },
-      ]),
+      dxf: convertPathsToDXF(standDxfPaths),
       widthMm: baseW,
       heightMm: Math.round(totalH),
       partsCount: 2,
@@ -3224,14 +3751,22 @@ export class Layered3DEngine {
       dxfPaths.push({ layer: `LAYER_${i + 1}`, points: pts, closed: true });
     }
 
+    const mkMandalaCircle = (cx: number, cy: number, r: number): [number, number][] =>
+      Array.from({ length: 36 }, (_, idx) => {
+        const a = (idx / 36) * Math.PI * 2;
+        return [cx + r * Math.cos(a), cy + r * Math.sin(a)] as [number, number];
+      });
     if (holeRadius > 0) {
       svgLayers += `<circle cx="0" cy="0" r="${holeRadius}" fill="none" stroke="#ef4444" stroke-width="0.35" vector-effect="non-scaling-stroke" data-layer="CUT" />\n`;
+      dxfPaths.push({ layer: 'CUT', points: mkMandalaCircle(0, 0, holeRadius), closed: true });
     }
 
     if (addPins) {
       const pinOffset = baseRadius * 0.35;
       svgLayers += `<circle cx="${-pinOffset.toFixed(1)}" cy="0" r="1.5" fill="none" stroke="#22c55e" stroke-width="0.35" vector-effect="non-scaling-stroke" data-layer="ALIGNMENT_PIN" />\n`;
       svgLayers += `<circle cx="${pinOffset.toFixed(1)}" cy="0" r="1.5" fill="none" stroke="#22c55e" stroke-width="0.35" vector-effect="non-scaling-stroke" data-layer="ALIGNMENT_PIN" />\n`;
+      dxfPaths.push({ layer: 'ALIGNMENT_PIN', points: mkMandalaCircle(-pinOffset, 0, 1.5), closed: true });
+      dxfPaths.push({ layer: 'ALIGNMENT_PIN', points: mkMandalaCircle(pinOffset, 0, 1.5), closed: true });
     }
 
     const boxSize = Math.ceil((baseRadius + 25) * 2);
@@ -3358,11 +3893,14 @@ export class FontAutoScaler {
     const extraGapRatio = wordGapCount * Math.max(0.18, wordSpacingMm / 36);
     const cacheKey = `${cleanText}|${spec.familyName}|${spec.weight}|${spec.style}|${wordSpacingMm.toFixed(1)}`;
     let isFontLoaded = false;
-    if (typeof document !== 'undefined' && 'fonts' in document) {
-      try {
-        isFontLoaded = document.fonts.check(`${spec.style} ${spec.weight} 36px ${spec.familyCss}`, cleanText);
-      } catch {
-        isFontLoaded = false;
+    if (typeof document !== 'undefined') {
+      ensureGoogleFontStylesheet(spec.googleFamilyParam);
+      if ('fonts' in document) {
+        try {
+          isFontLoaded = document.fonts.check(`${spec.style} ${spec.weight} 36px ${spec.familyCss}`, cleanText);
+        } catch {
+          isFontLoaded = false;
+        }
       }
     }
     if (isFontLoaded) {
@@ -3576,7 +4114,8 @@ export class FontAutoScaler {
 export class TopperAndHoopEngine {
   static resolveFontSpec(fontFile: string): ResolvedArabicFontSpec {
     const raw = String(fontFile || 'ArefRuqaa-Bold.ttf');
-    const clean = raw.toLowerCase();
+    const rawLower = raw.toLowerCase();
+    const clean = rawLower.replace(/[\s_]+/g, '');
     const isItalic = clean.includes('italic') || clean.includes('diwanistyle') || raw.includes('مائل');
     const style: 'normal' | 'italic' = isItalic ? 'italic' : 'normal';
     const pickWeight = (defaultW = '700'): string => {
@@ -3731,7 +4270,7 @@ export class TopperAndHoopEngine {
       const w = pickWeight('700') === '400' ? '400' : '700';
       return { familyCss: "'Ruwudu', serif", familyName: 'Ruwudu', weight: w, style: 'normal', googleFamilyParam: 'Ruwudu:wght@400;700', category: 'naskh' };
     }
-    if (clean.includes('oi-regular') || raw.includes('أو آي')) {
+    if (clean.includes('oi-regular') || /^oi(?:[-.\s]|$)/i.test(rawLower.trim()) || raw.includes('أو آي')) {
       return { familyCss: "'Oi', serif", familyName: 'Oi', weight: '400', style: 'normal', googleFamilyParam: 'Oi', category: 'decorative' };
     }
     if (clean.includes('rubikbubbles')) {
@@ -3983,8 +4522,15 @@ export class TopperAndHoopEngine {
     const finalY = centerYOffsetMm + shiftYMm;
     const commonAttrs = `y="${finalY.toFixed(2)}" font-size="${effectiveFontSizeMm.toFixed(2)}" font-family="${spec.familyCss}" font-weight="${spec.weight}" font-style="${spec.style}" text-anchor="middle" dominant-baseline="central" direction="rtl" unicode-bidi="plaintext" fill="#121212" stroke="${textColor}" stroke-width="0.5px" vector-effect="non-scaling-stroke" stroke-linejoin="round" stroke-linecap="round" style="paint-order: stroke fill; font-kerning: normal; font-variant-ligatures: common-ligatures contextual; font-feature-settings: 'liga' 1, 'calt' 1, 'curs' 1, 'rlig' 1, 'kern' 1, 'mkmk' 1;" data-layer="${layerName}"`;
 
+    const escapeSvgXml = (str: string) =>
+      String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
     return wordLayouts
-      .map((item) => `<text x="${(item.xMm + shiftXMm).toFixed(2)}" ${commonAttrs}>${item.word}</text>`)
+      .map((item) => `<text x="${(item.xMm + shiftXMm).toFixed(2)}" ${commonAttrs}>${escapeSvgXml(item.word)}</text>`)
       .join('\n        ');
   }
 
@@ -4053,11 +4599,14 @@ export class TopperAndHoopEngine {
     const cacheKey = `v8|${text}|${spec.familyName}|${spec.weight}|${spec.style}|${requestedFontSizeMm.toFixed(1)}|${maxWidthMm.toFixed(1)}|${maxHeightMm.toFixed(1)}|${centerYOffsetMm.toFixed(1)}|${weldStrokeMm.toFixed(2)}|${wordSpacingMm.toFixed(1)}`;
 
     let isFontLoaded = false;
-    if (typeof document !== 'undefined' && 'fonts' in document) {
-      try {
-        isFontLoaded = document.fonts.check(`${spec.style} ${spec.weight} 36px ${spec.familyCss}`, text);
-      } catch {
-        isFontLoaded = false;
+    if (typeof document !== 'undefined') {
+      ensureGoogleFontStylesheet(spec.googleFamilyParam);
+      if ('fonts' in document) {
+        try {
+          isFontLoaded = document.fonts.check(`${spec.style} ${spec.weight} 36px ${spec.familyCss}`, text);
+        } catch {
+          isFontLoaded = false;
+        }
       }
     }
 
@@ -7286,9 +7835,45 @@ export interface ConvertToOutlinesOptions {
 }
 
 const opentypeFontAtlas = new Map<string, opentype.Font>();
+const requestedGoogleFontParams = new Set<string>([
+  'IBM+Plex+Sans+Arabic:wght@400;500;600;700',
+  'Tajawal:wght@500;700',
+  'JetBrains+Mono:wght@400;500;600',
+]);
+
+function ensureGoogleFontStylesheet(googleFamilyParam?: string): void {
+  if (typeof document === 'undefined' || !googleFamilyParam) return;
+  const param = String(googleFamilyParam).trim();
+  if (!param || requestedGoogleFontParams.has(param)) return;
+  requestedGoogleFontParams.add(param);
+  const id = `axislab-gfont-${param.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 64)}`;
+  if (document.getElementById(id)) return;
+  const link = document.createElement('link');
+  link.id = id;
+  link.rel = 'stylesheet';
+  link.href = `https://fonts.googleapis.com/css2?family=${param}&display=swap`;
+  document.head.appendChild(link);
+}
+
+let cachedOpentypeModule: typeof opentype | null = null;
+
+async function ensureOpentypeModule(): Promise<typeof opentype> {
+  if (cachedOpentypeModule) return cachedOpentypeModule;
+  const mod = await import('opentype.js');
+  cachedOpentypeModule = (mod as any).default ?? (mod as unknown as typeof opentype);
+  return cachedOpentypeModule!;
+}
 
 export function registerOpentypeFont(fontFamily: string, fontOrBuffer: opentype.Font | ArrayBuffer): opentype.Font {
-  const font = fontOrBuffer instanceof ArrayBuffer ? opentype.parse(fontOrBuffer) : fontOrBuffer;
+  const font =
+    fontOrBuffer instanceof ArrayBuffer
+      ? (() => {
+          if (!cachedOpentypeModule) {
+            throw new Error('opentype.js is not loaded yet; call loadOpentypeFont() or parseAndRegisterOpentypeFont() first.');
+          }
+          return cachedOpentypeModule.parse(fontOrBuffer);
+        })()
+      : fontOrBuffer;
   const key = String(fontFamily || 'default').trim().toLowerCase().replace(/['"]/g, '');
   opentypeFontAtlas.set(key, font);
   if (!opentypeFontAtlas.has('default')) {
@@ -7297,12 +7882,23 @@ export function registerOpentypeFont(fontFamily: string, fontOrBuffer: opentype.
   return font;
 }
 
+export async function parseAndRegisterOpentypeFont(
+  fontFamily: string,
+  fontOrBuffer: opentype.Font | ArrayBuffer
+): Promise<opentype.Font> {
+  if (fontOrBuffer instanceof ArrayBuffer) {
+    const ot = await ensureOpentypeModule();
+    return registerOpentypeFont(fontFamily, ot.parse(fontOrBuffer));
+  }
+  return registerOpentypeFont(fontFamily, fontOrBuffer);
+}
+
 export async function loadOpentypeFont(fontFamily: string, url: string): Promise<opentype.Font | null> {
   try {
     const res = await fetch(url);
     if (!res.ok) return null;
     const buf = await res.arrayBuffer();
-    return registerOpentypeFont(fontFamily, buf);
+    return await parseAndRegisterOpentypeFont(fontFamily, buf);
   } catch {
     return null;
   }
@@ -7440,8 +8036,10 @@ export function convertToOutlines(svgString: string, options?: ConvertToOutlines
   }
 
   const getAttr = (attrs: string, name: string): string => {
-    const m = attrs.match(new RegExp(`\\b${name}\\s*=\\s*["']([^"']*)["']`, 'i'));
-    return m ? m[1].trim() : '';
+    const dq = attrs.match(new RegExp(`\\b${name}\\s*=\\s*"([^"]*)"`, 'i'));
+    if (dq) return dq[1].trim();
+    const sq = attrs.match(new RegExp(`\\b${name}\\s*=\\s*'([^']*)'`, 'i'));
+    return sq ? sq[1].trim() : '';
   };
 
   const decodeEntities = (raw: string): string =>
@@ -7506,11 +8104,29 @@ export function convertToOutlines(svgString: string, options?: ConvertToOutlines
       }
     }
 
+    const fontWeightAttr = getAttr(attrStr, 'font-weight');
+    const fontStyleAttr = getAttr(attrStr, 'font-style');
+    const isArabicText = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/.test(plainText);
+
+    const fontWeightToken =
+      fontWeightAttr === '900' ? 'black'
+        : fontWeightAttr === '700' || fontWeightAttr === '800' ? 'bold'
+        : fontWeightAttr === '600' ? 'semibold'
+        : fontWeightAttr === '500' ? 'medium'
+        : fontWeightAttr === '300' ? 'light'
+        : fontWeightAttr === '400' ? 'regular'
+        : '';
+    const fontHintForTracer = [
+      fontFamilyRaw.split(',')[0].trim().replace(/['"]/g, ''),
+      fontWeightToken,
+      fontStyleAttr === 'italic' ? 'italic' : '',
+    ].filter(Boolean).join(' ');
+
     // B) Use high-resolution sub-pixel Bezier/Line vector tracer (TopperAndHoopEngine.traceArabicTextToVector)
     if (!pathD) {
       const traced = TopperAndHoopEngine.traceArabicTextToVector(
         plainText,
-        fontFamilyRaw,
+        fontHintForTracer,
         fontSize,
         Math.max(fontSize * plainText.length * 1.6, 240),
         Math.max(fontSize * 3.0, 120),
@@ -7535,8 +8151,11 @@ export function convertToOutlines(svgString: string, options?: ConvertToOutlines
       }
     }
 
-    // C) Geometric vector glyph fallback for headless/SSR environments
+    // C) Preserve shaped RTL Arabic <text> instead of replacing Arabic glyphs with tofu rectangles when no outline tracer is available
     if (!pathD) {
+      if (isArabicText) {
+        return _fullMatch;
+      }
       pathD = buildFallbackGeometricTextPath(plainText, x, y, fontSize, textAnchor);
     }
 
@@ -7632,6 +8251,407 @@ export function applySvgGradientWithLaserStroke(
   return updatedSvg;
 }
 
+export interface DogboneFilletOptions {
+  enabled?: boolean;
+  /** Dogbone circular relief radius in mm (default: 0.8mm or derived from kerf). */
+  radiusMm?: number;
+  /** Corner angle tolerance around 90° in degrees (default: 12°). */
+  angleToleranceDeg?: number;
+}
+
+interface Pt2D {
+  x: number;
+  y: number;
+}
+
+function parseClosedLinearSubpath(subD: string): Pt2D[] | null {
+  if (/[CcSsQqTtAa]/.test(subD)) return null;
+  const tokens = subD.match(/[MmLlHhVvZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g);
+  if (!tokens || tokens.length < 4) return null;
+
+  const pts: Pt2D[] = [];
+  let cmd = '';
+  let cx = 0;
+  let cy = 0;
+  let sx = 0;
+  let sy = 0;
+  let explicitlyClosed = false;
+  let i = 0;
+
+  const readNum = (): number | null => {
+    if (i >= tokens.length || /^[MmLlHhVvZz]$/.test(tokens[i])) return null;
+    const v = parseFloat(tokens[i++]);
+    return Number.isFinite(v) ? v : null;
+  };
+
+  while (i < tokens.length) {
+    if (/^[MmLlHhVvZz]$/.test(tokens[i])) {
+      cmd = tokens[i++];
+    } else if (!cmd) {
+      return null;
+    }
+
+    if (cmd === 'Z' || cmd === 'z') {
+      explicitlyClosed = true;
+      cx = sx;
+      cy = sy;
+      cmd = '';
+      continue;
+    }
+
+    if (cmd === 'H' || cmd === 'h') {
+      const x = readNum();
+      if (x === null) return null;
+      cx = cmd === 'h' ? cx + x : x;
+      pts.push({ x: cx, y: cy });
+      continue;
+    }
+
+    if (cmd === 'V' || cmd === 'v') {
+      const y = readNum();
+      if (y === null) return null;
+      cy = cmd === 'v' ? cy + y : y;
+      pts.push({ x: cx, y: cy });
+      continue;
+    }
+
+    const x = readNum();
+    const y = readNum();
+    if (x === null || y === null) return null;
+
+    if (cmd === 'M') {
+      cx = x; cy = y; sx = x; sy = y;
+      pts.push({ x: cx, y: cy });
+      cmd = 'L';
+    } else if (cmd === 'm') {
+      cx += x; cy += y; sx = cx; sy = cy;
+      pts.push({ x: cx, y: cy });
+      cmd = 'l';
+    } else if (cmd === 'L') {
+      cx = x; cy = y;
+      pts.push({ x: cx, y: cy });
+    } else if (cmd === 'l') {
+      cx += x; cy += y;
+      pts.push({ x: cx, y: cy });
+    } else {
+      return null;
+    }
+  }
+
+  // Remove consecutive duplicate vertices
+  const cleaned: Pt2D[] = [];
+  for (const p of pts) {
+    const prev = cleaned[cleaned.length - 1];
+    if (!prev || Math.hypot(p.x - prev.x, p.y - prev.y) > 1e-4) {
+      cleaned.push(p);
+    }
+  }
+  const implicitlyClosed =
+    cleaned.length > 2 &&
+    Math.hypot(cleaned[0].x - cleaned[cleaned.length - 1].x, cleaned[0].y - cleaned[cleaned.length - 1].y) <= 1e-3;
+  if (implicitlyClosed) {
+    cleaned.pop();
+  }
+  if ((!explicitlyClosed && !implicitlyClosed) || cleaned.length < 4) return null;
+  return cleaned;
+}
+
+function signedAreaSvg(pts: Pt2D[]): number {
+  let a = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    const q = pts[(i + 1) % pts.length];
+    a += p.x * q.y - q.x * p.y;
+  }
+  return a * 0.5;
+}
+
+function pointInPoly(pt: Pt2D, poly: Pt2D[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x;
+    const yi = poly[i].y;
+    const xj = poly[j].x;
+    const yj = poly[j].y;
+    const intersect =
+      yi > pt.y !== yj > pt.y &&
+      pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function isCutPathElement(attrs: string): boolean {
+  if (/\bdata-text-label\s*=/i.test(attrs)) return false;
+  const layerMatch = attrs.match(/\bdata-layer\s*=\s*["']([^"']*)["']/i);
+  if (layerMatch) {
+    const layer = layerMatch[1].trim().toUpperCase();
+    return layer === 'CUT';
+  }
+  const classMatch = attrs.match(/\bclass\s*=\s*["']([^"']*)["']/i);
+  if (classMatch) {
+    const cls = classMatch[1].toLowerCase();
+    if (/\b(score|engrave|text|guide|grid)\b/.test(cls)) return false;
+    if (/\bcut\b/.test(cls)) return true;
+  }
+  const strokeMatch = attrs.match(/\bstroke\s*=\s*["']([^"']*)["']/i);
+  if (strokeMatch) {
+    const s = strokeMatch[1].trim().toLowerCase();
+    return s === '#ef4444' || s === '#ff0000' || s === '#dc2626' || s === '#f87171' || s === 'red';
+  }
+  return false;
+}
+
+/**
+ * Automatically adds circular dogbone fillet overcuts to interior (concave) right-angle
+ * corners of closed CUT paths (including finger-joint notches on outer contours and all
+ * four inside corners of nested rectangular mortise slots).
+ */
+export function applyDogboneFilletsToSvg(
+  svgString: string,
+  options?: DogboneFilletOptions
+): string {
+  if (!svgString || typeof svgString !== 'string' || !svgString.includes('<path')) {
+    return svgString;
+  }
+  const radiusMm = Math.max(0.15, Math.min(6.0, Number(options?.radiusMm) || 0.8));
+  const angleTolDeg = Math.max(1, Math.min(35, Number(options?.angleToleranceDeg) || 12));
+  const SETBACK_RATIO = 0.55; // g = 0.55 * r -> circular pocket clears corner P by 0.468 * r
+
+  interface PathRecord {
+    start: number;
+    end: number;
+    fullMatch: string;
+    dValue: string;
+    dStartInMatch: number;
+    dEndInMatch: number;
+    transformKey: string;
+    subpaths: { raw: string; pts: Pt2D[] | null }[];
+  }
+
+  interface LoopRef {
+    pathIdx: number;
+    subIdx: number;
+    transformKey: string;
+    pts: Pt2D[];
+    absArea: number;
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    depth: number;
+  }
+
+  const pathRecords: PathRecord[] = [];
+  const allLoops: LoopRef[] = [];
+  const pathRe = /<path\b([^>]*?)\/?>/gi;
+  let m: RegExpExecArray | null;
+
+  while ((m = pathRe.exec(svgString)) !== null) {
+    const attrs = m[1];
+    if (!isCutPathElement(attrs)) continue;
+
+    const dMatch = /\bd\s*=\s*(["'])([\s\S]*?)\1/i.exec(m[0]);
+    if (!dMatch) continue;
+    const dValue = dMatch[2];
+    const quoteIdx = dMatch.index + dMatch[0].indexOf(dMatch[1]) + 1;
+    const dStartInMatch = quoteIdx;
+    const dEndInMatch = quoteIdx + dValue.length;
+
+    const tMatch = attrs.match(/\btransform\s*=\s*["']([^"']*)["']/i);
+    const transformKey = tMatch ? tMatch[1].replace(/\s+/g, ' ').trim() : '';
+
+    const rawSubs = dValue
+      .split(/(?=[Mm])/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const pathIdx = pathRecords.length;
+    const subpaths: { raw: string; pts: Pt2D[] | null }[] = [];
+
+    for (let sIdx = 0; sIdx < rawSubs.length; sIdx++) {
+      const raw = rawSubs[sIdx];
+      const pts = parseClosedLinearSubpath(raw);
+      subpaths.push({ raw, pts });
+      if (pts) {
+        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+        for (const p of pts) {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+        }
+        allLoops.push({
+          pathIdx,
+          subIdx: sIdx,
+          transformKey,
+          pts,
+          absArea: Math.abs(signedAreaSvg(pts)),
+          minX,
+          maxX,
+          minY,
+          maxY,
+          depth: 0,
+        });
+      }
+    }
+
+    pathRecords.push({
+      start: m.index,
+      end: m.index + m[0].length,
+      fullMatch: m[0],
+      dValue,
+      dStartInMatch,
+      dEndInMatch,
+      transformKey,
+      subpaths,
+    });
+  }
+
+  if (allLoops.length === 0) return svgString;
+
+  // Determine nesting depth among closed CUT loops sharing the same transform
+  for (let i = 0; i < allLoops.length; i++) {
+    const inner = allLoops[i];
+    if (inner.absArea < 0.25) continue;
+    let depth = 0;
+    for (let j = 0; j < allLoops.length; j++) {
+      if (i === j) continue;
+      const outer = allLoops[j];
+      if (outer.transformKey !== inner.transformKey) continue;
+      if (outer.absArea <= inner.absArea * 1.01) continue;
+      if (
+        inner.minX < outer.minX - 1e-3 ||
+        inner.maxX > outer.maxX + 1e-3 ||
+        inner.minY < outer.minY - 1e-3 ||
+        inner.maxY > outer.maxY + 1e-3
+      ) {
+        continue;
+      }
+      if (pointInPoly(inner.pts[0], outer.pts)) {
+        depth++;
+      }
+    }
+    inner.depth = depth;
+  }
+
+  const fmtC = (v: number) => (Math.abs(v) < 1e-9 ? '0.000' : v.toFixed(3));
+  const modifiedDByPath = new Map<number, string>();
+
+  const buildDogboneSubpath = (rawPts: Pt2D[], isHole: boolean): { d: string; added: number } => {
+    const signed = signedAreaSvg(rawPts);
+    if (Math.abs(signed) < 0.25) return { d: '', added: 0 };
+
+    // Normalize so solid material is ALWAYS on the right side of every directed edge in SVG y-down:
+    //   outer contour (even depth): CW (signedArea > 0)
+    //   inner hole    (odd depth):  CCW (signedArea < 0)
+    const shouldReverse = isHole ? signed > 0 : signed < 0;
+    const pts = shouldReverse ? [...rawPts].reverse() : rawPts;
+    const n = pts.length;
+
+    const cmds: string[] = [];
+    let added = 0;
+
+    for (let i = 0; i < n; i++) {
+      const pPrev = pts[(i - 1 + n) % n];
+      const pCurr = pts[i];
+      const pNext = pts[(i + 1) % n];
+
+      const inDx = pCurr.x - pPrev.x;
+      const inDy = pCurr.y - pPrev.y;
+      const lenIn = Math.hypot(inDx, inDy);
+
+      const outDx = pNext.x - pCurr.x;
+      const outDy = pNext.y - pCurr.y;
+      const lenOut = Math.hypot(outDx, outDy);
+
+      let isInteriorRightAngle = false;
+      let uInX = 0, uInY = 0, uOutX = 0, uOutY = 0;
+      if (lenIn >= 0.5 && lenOut >= 0.5) {
+        uInX = inDx / lenIn;
+        uInY = inDy / lenIn;
+        uOutX = outDx / lenOut;
+        uOutY = outDy / lenOut;
+        const cross = uInX * uOutY - uInY * uOutX;
+        const dot = uInX * uOutX + uInY * uOutY;
+        // With solid material on the right side, concave wood corners satisfy cross < 0
+        if (cross < -0.5) {
+          const turnAngleDeg = (Math.atan2(Math.abs(cross), dot) * 180) / Math.PI;
+          if (Math.abs(turnAngleDeg - 90) <= angleTolDeg) {
+            isInteriorRightAngle = true;
+          }
+        }
+      }
+
+      if (isInteriorRightAngle) {
+        const maxG = Math.min(lenIn, lenOut) * 0.42;
+        const g = Math.min(radiusMm * SETBACK_RATIO, maxG);
+        if (g >= 0.12) {
+          const R = g / SETBACK_RATIO;
+          const ax = pCurr.x - uInX * g;
+          const ay = pCurr.y - uInY * g;
+          const bx = pCurr.x + uOutX * g;
+          const by = pCurr.y + uOutY * g;
+          cmds.push(`${cmds.length === 0 ? 'M' : 'L'} ${fmtC(ax)} ${fmtC(ay)}`);
+          cmds.push(`A ${fmtC(R)} ${fmtC(R)} 0 1 0 ${fmtC(bx)} ${fmtC(by)}`);
+          added++;
+          continue;
+        }
+      }
+
+      cmds.push(`${cmds.length === 0 ? 'M' : 'L'} ${fmtC(pCurr.x)} ${fmtC(pCurr.y)}`);
+    }
+
+    cmds.push('Z');
+    return { d: cmds.join(' '), added };
+  };
+
+  // Group loop references per path
+  const loopsByPath = new Map<number, Map<number, LoopRef>>();
+  for (const lr of allLoops) {
+    let subMap = loopsByPath.get(lr.pathIdx);
+    if (!subMap) {
+      subMap = new Map();
+      loopsByPath.set(lr.pathIdx, subMap);
+    }
+    subMap.set(lr.subIdx, lr);
+  }
+
+  for (const [pathIdx, subMap] of loopsByPath.entries()) {
+    const rec = pathRecords[pathIdx];
+    let pathAdded = 0;
+    const nextSubs = rec.subpaths.map((sp, sIdx) => {
+      const lr = subMap.get(sIdx);
+      if (!lr || !sp.pts) return sp.raw;
+      const res = buildDogboneSubpath(sp.pts, lr.depth % 2 === 1);
+      if (res.added > 0) {
+        pathAdded += res.added;
+        return res.d;
+      }
+      return sp.raw;
+    });
+    if (pathAdded > 0) {
+      modifiedDByPath.set(pathIdx, nextSubs.join(' '));
+    }
+  }
+
+  if (modifiedDByPath.size === 0) return svgString;
+
+  // Rebuild SVG replacing only modified d="..." attributes from back to front
+  let out = svgString;
+  const indices = Array.from(modifiedDByPath.keys()).sort((a, b) => b - a);
+  for (const idx of indices) {
+    const rec = pathRecords[idx];
+    const newD = modifiedDByPath.get(idx)!;
+    const updatedTag =
+      rec.fullMatch.slice(0, rec.dStartInMatch) +
+      newD +
+      rec.fullMatch.slice(rec.dEndInMatch);
+    out = out.slice(0, rec.start) + updatedTag + out.slice(rec.end);
+  }
+  return out;
+}
+
 const engineExecutionCache = new Map<string, EngineOutput>();
 
 function buildEngineCacheKey(toolKey: string, engineName: string, params: Record<string, any>): string {
@@ -7657,28 +8677,75 @@ function buildEngineCacheKey(toolKey: string, engineName: string, params: Record
   return keyAcc;
 }
 
+function sanitizeEngineParams(params: Record<string, any>): Record<string, any> {
+  if (!params || typeof params !== 'object') return {};
+  const cleaned: Record<string, any> = {};
+  for (const [k, v] of Object.entries(params)) {
+    if (typeof v === 'number' && !Number.isFinite(v)) {
+      cleaned[k] = undefined;
+    } else if (v === null && /^(width|depth|height|thickness|kerf|tabWidth|diameter|radius|size|outer|inner)/i.test(k)) {
+      cleaned[k] = undefined;
+    } else if (typeof v === 'number' && v < 0 && /^(width|depth|height|thickness|kerf|tabWidth|diameter|radius|size)/i.test(k)) {
+      cleaned[k] = 0;
+    } else {
+      cleaned[k] = v;
+    }
+  }
+  return cleaned;
+}
+
 export function executeAxisLabEngine(toolKey: string, engineName: string, params: Record<string, any>): EngineOutput {
-  const cacheKey = buildEngineCacheKey(toolKey, engineName, params);
-  const cached = engineExecutionCache.get(cacheKey);
-  if (cached) {
-    // Refresh LRU order
-    engineExecutionCache.delete(cacheKey);
-    engineExecutionCache.set(cacheKey, cached);
-    return cached;
+  const safeParams = sanitizeEngineParams(params);
+  let fontPendingLoad = false;
+  if (safeParams?.font && typeof document !== 'undefined' && 'fonts' in document) {
+    try {
+      const fSpec = TopperAndHoopEngine.resolveFontSpec(String(safeParams.font));
+      const sampleText = String(safeParams.text || safeParams.title || safeParams.name || safeParams.label || 'أكسيس لاب');
+      fontPendingLoad = !document.fonts.check(`${fSpec.style} ${fSpec.weight} 36px ${fSpec.familyCss}`, sampleText);
+    } catch {
+      fontPendingLoad = false;
+    }
   }
 
-  const rawOutput = executeAxisLabEngineInternal(toolKey, engineName, params);
+  const cacheKey = buildEngineCacheKey(toolKey, engineName, safeParams);
+  if (!fontPendingLoad) {
+    const cached = engineExecutionCache.get(cacheKey);
+    if (cached) {
+      // Refresh LRU order
+      engineExecutionCache.delete(cacheKey);
+      engineExecutionCache.set(cacheKey, cached);
+      return cached;
+    }
+  }
+
+  const rawOutput = executeAxisLabEngineInternal(toolKey, engineName, safeParams);
   const outlinedSvg = convertToOutlines(rawOutput.svg, { preserveTextFill: true });
+  const dogboneEnabled =
+    params?.dogboneEnabled === true ||
+    params?.dogboneEnabled === 'نعم' ||
+    params?.dogboneEnabled === 'true' ||
+    params?.dogboneFillets === true;
+  const processedSvg = dogboneEnabled
+    ? applyDogboneFilletsToSvg(outlinedSvg, {
+        enabled: true,
+        radiusMm:
+          Number(params?.dogboneRadius) ||
+          (Number(params?.kerf) > 0 ? Math.max(0.5, Number(params.kerf) * 2) : 0.8),
+        angleToleranceDeg: Number(params?.dogboneAngleTolerance) || 12,
+      })
+    : outlinedSvg;
   const finalResult: EngineOutput = {
     ...rawOutput,
-    svg: applySvgGradientWithLaserStroke(outlinedSvg, params),
+    svg: applySvgGradientWithLaserStroke(processedSvg, params),
   };
 
-  if (engineExecutionCache.size >= 256) {
-    const oldestKey = engineExecutionCache.keys().next().value;
-    if (oldestKey) engineExecutionCache.delete(oldestKey);
+  if (!fontPendingLoad) {
+    if (engineExecutionCache.size >= 256) {
+      const oldestKey = engineExecutionCache.keys().next().value;
+      if (oldestKey) engineExecutionCache.delete(oldestKey);
+    }
+    engineExecutionCache.set(cacheKey, finalResult);
   }
-  engineExecutionCache.set(cacheKey, finalResult);
   return finalResult;
 }
 
@@ -8379,6 +9446,58 @@ function executeAxisLabEngineInternal(toolKey: string, _engineName: string, para
     }
     case 'ImageTracerTool':
       return ImageToVectorEngine.generateTrace(params);
+    case 'MuqarnasStarTile':
+      return NewSectorShapesEngine.generateMuqarnasStarTile(params);
+    case 'KhatamHexLatticePanel':
+      return NewSectorShapesEngine.generateKhatamHexLatticePanel(params);
+    case 'CrescentMoonTopper': {
+      const f = TopperAndHoopEngine.resolveFontSpec(params.font);
+      return NewSectorShapesEngine.generateCrescentMoonTopper({ ...params, __fontSpec: f });
+    }
+    case 'HeartBalloonsTopper': {
+      const f = TopperAndHoopEngine.resolveFontSpec(params.font);
+      return NewSectorShapesEngine.generateHeartBalloonsTopper({ ...params, __fontSpec: f });
+    }
+    case 'GraduationCapTopper': {
+      const f = TopperAndHoopEngine.resolveFontSpec(params.font);
+      return NewSectorShapesEngine.generateGraduationCapTopper({ ...params, __fontSpec: f });
+    }
+    case 'HexagonalJewelryBox':
+      return NewSectorShapesEngine.generateHexagonalJewelryBox(params);
+    case 'MagneticCardDeckBox':
+      return NewSectorShapesEngine.generateMagneticCardDeckBox(params);
+    case 'TeaBagOrganizerBox':
+      return NewSectorShapesEngine.generateTeaBagOrganizerBox(params);
+    case 'PuzzleTangramSet':
+      return NewSectorShapesEngine.generatePuzzleTangramSet(params);
+    case 'JewelryEarringOrganizer':
+      return NewSectorShapesEngine.generateJewelryEarringOrganizer(params);
+    case 'DoorSignHangerPlaque': {
+      const f = TopperAndHoopEngine.resolveFontSpec(params.font);
+      return NewSectorShapesEngine.generateDoorSignHangerPlaque({ ...params, __fontSpec: f });
+    }
+    case 'TimingBeltPulley':
+      return NewSectorShapesEngine.generateTimingBeltPulley(params);
+    case 'AdjustableAngleGusset':
+      return NewSectorShapesEngine.generateAdjustableAngleGusset(params);
+    case 'BoxFingerJointGauge':
+      return NewSectorShapesEngine.generateBoxFingerJointGauge(params);
+    case 'HeadphoneArchStand':
+      return NewSectorShapesEngine.generateHeadphoneArchStand(params);
+    case 'BookCookbookEasel':
+      return NewSectorShapesEngine.generateBookCookbookEasel(params);
+    case 'ParametricTopographyLayers':
+      return NewSectorShapesEngine.generateParametricTopographyLayers(params);
+    case 'OpticalGuillocheRosette':
+      return NewSectorShapesEngine.generateOpticalGuillocheRosette(params);
+    case 'SundialCompassPlate':
+      return NewSectorShapesEngine.generateSundialCompassPlate(params);
+    case 'GeodesicLampShade':
+      return NewSectorShapesEngine.generateGeodesicLampShade(params);
+    case 'QrCodeStencilFrame':
+      return NewSectorShapesEngine.generateQrCodeStencilFrame(params);
+    case 'VectorRegistrationJig':
+      return NewSectorShapesEngine.generateVectorRegistrationJig(params);
     default:
       return IndustrialMathCore.generateTrueInvoluteGear(3, 24, 20, 8);
   }
@@ -9522,9 +10641,12 @@ export class SpecializedEngineeringEngines {
     const halfBeta = Math.PI / N;
     const wheelR = C * Math.sin(halfBeta);
     const crankPinOrbitR = C * Math.cos(halfBeta);
-    const slotCenterMinR = C - crankPinOrbitR;
-    const slotHalfW = pinR + clearance;
-    const lockRadius = Math.max(8, C - wheelR * 0.72);
+    const maxSlotHalfW = Math.max(1.2, Math.min(wheelR * 0.42, wheelR * Math.sin(halfBeta) * 0.52));
+    const slotHalfW = Math.min(pinR + clearance, maxSlotHalfW);
+    const minSlotCenterRForNoOverlap = slotHalfW / Math.max(0.15, Math.sin(halfBeta)) + 1.2;
+    const slotCenterMinR = Math.min(wheelR - slotHalfW - 2.5, Math.max(minSlotCenterRForNoOverlap, C - crankPinOrbitR));
+    const maxSafeLockR = Math.max(8, C - slotCenterMinR - slotHalfW - 2);
+    const lockRadius = Math.max(8, Math.min(C - wheelR * 0.72, maxSafeLockR));
 
     const dxfPaths: DXFPath[] = [];
     let svgBody = '';
@@ -9543,20 +10665,36 @@ export class SpecializedEngineeringEngines {
     const wCx = wheelR + 8;
     const wCy = wheelR + 8;
     const wheelPts: [number, number][] = [];
-    const slotTipHalfAngle = Math.asin(Math.min(0.45, slotHalfW / wheelR));
+    const slotTipHalfAngle = Math.min(halfBeta * 0.72, Math.asin(Math.min(0.85, slotHalfW / wheelR)));
+    const minRimR = Math.min(wheelR - 0.5, slotCenterMinR + slotHalfW + 0.8);
+    // Exact radius along ray at angle `a` from wheel center clamped by the concave locking circle at `midAngle`
+    const rimRadiusAt = (a: number, midAngle: number): number => {
+      const b = C * Math.cos(a - midAngle);
+      const disc = b * b - (C * C - lockRadius * lockRadius);
+      if (disc > 0) {
+        const rNear = b - Math.sqrt(disc);
+        if (rNear > minRimR && rNear < wheelR) return rNear;
+      }
+      return wheelR;
+    };
 
     for (let i = 0; i < N; i++) {
       const slotAngle = (i * 2 * Math.PI) / N;
+      const prevSlotAngle = ((i - 1) * 2 * Math.PI) / N;
       const nextSlotAngle = ((i + 1) * 2 * Math.PI) / N;
+      const prevMidAngle = (prevSlotAngle + slotAngle) * 0.5;
+      const nextMidAngle = (slotAngle + nextSlotAngle) * 0.5;
       const ux = Math.cos(slotAngle);
       const uy = Math.sin(slotAngle);
       const nx = -uy;
       const ny = ux;
 
       // Left edge of radial slot from outer rim inward
+      const leftLipAngle = slotAngle - slotTipHalfAngle;
+      const leftLipR = rimRadiusAt(leftLipAngle, prevMidAngle);
       wheelPts.push([
-        wCx + wheelR * Math.cos(slotAngle - slotTipHalfAngle),
-        wCy + wheelR * Math.sin(slotAngle - slotTipHalfAngle),
+        wCx + leftLipR * Math.cos(leftLipAngle),
+        wCy + leftLipR * Math.sin(leftLipAngle),
       ]);
       wheelPts.push([
         wCx + slotCenterMinR * ux - slotHalfW * nx,
@@ -9575,31 +10713,20 @@ export class SpecializedEngineeringEngines {
         wCx + slotCenterMinR * ux + slotHalfW * nx,
         wCy + slotCenterMinR * uy + slotHalfW * ny,
       ]);
+      const rightLipAngle = slotAngle + slotTipHalfAngle;
+      const rightLipR = rimRadiusAt(rightLipAngle, nextMidAngle);
       wheelPts.push([
-        wCx + wheelR * Math.cos(slotAngle + slotTipHalfAngle),
-        wCy + wheelR * Math.sin(slotAngle + slotTipHalfAngle),
+        wCx + rightLipR * Math.cos(rightLipAngle),
+        wCy + rightLipR * Math.sin(rightLipAngle),
       ]);
 
-      // Concave locking scallop arc between slot i and slot i+1
-      const midAngle = (slotAngle + nextSlotAngle) * 0.5;
-      const lockCenterX = wCx + C * Math.cos(midAngle);
-      const lockCenterY = wCy + C * Math.sin(midAngle);
-      const scallopSteps = 10;
+      // Concave locking scallop arc sampled strictly monotonically between slot i and slot i+1
+      const scallopSteps = 12;
       for (let k = 1; k < scallopSteps; k++) {
         const t = k / scallopSteps;
         const a = slotAngle + slotTipHalfAngle + t * (2 * halfBeta - 2 * slotTipHalfAngle);
-        const px = wCx + wheelR * Math.cos(a);
-        const py = wCy + wheelR * Math.sin(a);
-        const distToLock = Math.hypot(px - lockCenterX, py - lockCenterY);
-        if (distToLock < lockRadius) {
-          const dirA = Math.atan2(py - lockCenterY, px - lockCenterX);
-          wheelPts.push([
-            lockCenterX + lockRadius * Math.cos(dirA),
-            lockCenterY + lockRadius * Math.sin(dirA),
-          ]);
-        } else {
-          wheelPts.push([px, py]);
-        }
+        const r = rimRadiusAt(a, nextMidAngle);
+        wheelPts.push([wCx + r * Math.cos(a), wCy + r * Math.sin(a)]);
       }
     }
 
@@ -10106,7 +11233,7 @@ export class SpecializedEngineeringEngines {
       let prevX = 0;
       const sampleTopSegment = (xStart: number, xEnd: number, steps = 8) => {
         for (let s = 0; s <= steps; s++) {
-          const x = xStart + ((xEnd - xStart) * s) / steps;
+          const x = s === 0 ? xStart : s === steps ? xEnd : xStart + ((xEnd - xStart) * s) / steps;
           const h = surfaceHeightAt(x / spanX, vNorm);
           pts.push([x, topYBase - h]);
         }
@@ -10115,16 +11242,15 @@ export class SpecializedEngineeringEngines {
       for (let iy = 0; iy < ny; iy++) {
         const uNorm = (iy + 1) / (ny + 1);
         const slotCenterX = uNorm * spanX;
+        const slotLeftX = slotCenterX - slotW / 2;
+        const slotRightX = slotCenterX + slotW / 2;
         const hAtSlot = surfaceHeightAt(uNorm, vNorm);
-        const slotTopY = topYBase - hAtSlot;
         const slotMidY = topYBase - hAtSlot * 0.5;
 
-        sampleTopSegment(prevX, slotCenterX - slotW / 2, 5);
-        pts.push([slotCenterX - slotW / 2, slotTopY]);
-        pts.push([slotCenterX - slotW / 2, slotMidY]);
-        pts.push([slotCenterX + slotW / 2, slotMidY]);
-        pts.push([slotCenterX + slotW / 2, slotTopY]);
-        prevX = slotCenterX + slotW / 2;
+        sampleTopSegment(prevX, slotLeftX, 5);
+        pts.push([slotLeftX, slotMidY]);
+        pts.push([slotRightX, slotMidY]);
+        prevX = slotRightX;
       }
       sampleTopSegment(prevX, spanX, 5);
 
@@ -11400,8 +12526,8 @@ export class ImageToVectorEngine {
         const potraceThreshold = Math.max(1, Math.min(254, Math.round(255 - iso)));
         const potraceLuma = field.map((v) => Math.max(0, Math.min(255, Math.round(255 - v))));
         const potraceRes =
-          mode === 'Outline Cut Only' && useBezier
-            ? PotraceVectorEngine.traceLuminanceGrid(potraceLuma, gridW, gridH, {
+          mode === 'Outline Cut Only' && useBezier && registeredPotraceEngine
+            ? registeredPotraceEngine.traceLuminanceGrid(potraceLuma, gridW, gridH, {
                 threshold: potraceThreshold,
                 turdSize,
                 alphaMax: Math.max(0.4, Math.min(1.34, (cornerSharpness / 85) * 1.0)),
@@ -11467,8 +12593,8 @@ export class ImageToVectorEngine {
         const potraceThreshold = Math.max(1, Math.min(254, Math.round(255 - iso)));
         const potraceLuma = field.map((v) => Math.max(0, Math.min(255, Math.round(255 - v))));
         const potraceRes =
-          (mode === 'Black & White (Potrace)' || isAdvancedEngraveMode) && useBezier
-            ? PotraceVectorEngine.traceLuminanceGrid(potraceLuma, gridW, gridH, {
+          (mode === 'Black & White (Potrace)' || isAdvancedEngraveMode) && useBezier && registeredPotraceEngine
+            ? registeredPotraceEngine.traceLuminanceGrid(potraceLuma, gridW, gridH, {
                 threshold: potraceThreshold,
                 turdSize,
                 alphaMax: Math.max(0.4, Math.min(1.34, (cornerSharpness / 85) * 1.0)),

@@ -3,15 +3,15 @@ import {
   X,
   Upload,
   Cpu,
-  Sliders,
-  Sparkles,
-  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
-  Layers,
-  Grid,
-  Activity,
   Zap,
   RefreshCw,
+  Scissors,
+  Layers,
+  Eye,
+  Sliders,
 } from 'lucide-react';
 import {
   AxisLab_ImageProcessingEngine,
@@ -21,6 +21,15 @@ import {
   ImageProcessingProgress,
   ImageProcessingResult,
 } from '../engines/AxisLab_ImageProcessingEngine';
+import {
+  DEFAULT_DESKTOP_TRACE_OPTIONS,
+  DESKTOP_TRACE_PRESETS,
+  DesktopTraceOptions,
+  DesktopTraceResult,
+  TracePresetId,
+  runDesktopTraceFromRgba,
+} from '../engines/AxisLab_DesktopTraceEngine';
+import type { DesktopTraceWorkerResponse } from '../engines/AxisLab_DesktopTraceWorker';
 
 interface ImageProcessingLabModalProps {
   isOpen: boolean;
@@ -35,27 +44,68 @@ interface ImageProcessingLabModalProps {
   }) => void;
 }
 
+type LabTab = 'desktop_trace' | 'halftone';
+type PreviewOverlayMode = 'vector' | 'overlay';
+
 export const ImageProcessingLabModal: React.FC<ImageProcessingLabModalProps> = ({
   isOpen,
   onClose,
   onCommitToWorkspace,
 }) => {
+  const [activeTab, setActiveTab] = useState<LabTab>('desktop_trace');
   const [sourceFile, setSourceFile] = useState<File | null>(null);
   const [imageData, setImageData] = useState<ImageData | null>(null);
   const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
-  const [options, setOptions] = useState<ImageProcessingOptions>({
-    ...DEFAULT_IMAGE_PROCESSING_OPTIONS,
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  // Desktop Trace state
+  const [traceOptions, setTraceOptions] = useState<DesktopTraceOptions>({
+    ...DEFAULT_DESKTOP_TRACE_OPTIONS,
   });
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [progress, setProgress] = useState<ImageProcessingProgress>({
+  const [activePresetId, setActivePresetId] = useState<TracePresetId | null>('logo_precision');
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [previewOverlay, setPreviewOverlay] = useState<PreviewOverlayMode>('overlay');
+  const [isTracing, setIsTracing] = useState(false);
+  const [traceResult, setTraceResult] = useState<DesktopTraceResult | null>(null);
+
+  // Legacy Halftone / Dither state (preserved intact)
+  const [halftoneOptions, setHalftoneOptions] = useState<ImageProcessingOptions>({
+    ...DEFAULT_IMAGE_PROCESSING_OPTIONS,
+    mode: 'AM_HALFTONE',
+  });
+  const [isHalftoneProcessing, setIsHalftoneProcessing] = useState(false);
+  const [halftoneProgress, setHalftoneProgress] = useState<ImageProcessingProgress>({
     percent: 0,
     stage: 'جاهز للمعالجة',
   });
-  const [result, setResult] = useState<ImageProcessingResult | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [halftoneResult, setHalftoneResult] = useState<ImageProcessingResult | null>(null);
 
-  // Generate a default industrial sample image on first open so user can test immediately
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const workerRef = useRef<Worker | null>(null);
+  const requestIdRef = useRef(0);
+  const commitLockRef = useRef(false);
+
+  // Reset commit lock and cancel in-flight worker result when modal closes
+  useEffect(() => {
+    if (!isOpen) {
+      requestIdRef.current++;
+      commitLockRef.current = false;
+      setIsTracing(false);
+    }
+  }, [isOpen]);
+
+  // Cleanup dedicated Web Worker on unmount
+  useEffect(() => {
+    return () => {
+      requestIdRef.current++;
+      if (workerRef.current) {
+        workerRef.current.terminate();
+        workerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Generate crisp default industrial emblem on first open for immediate testing
   useEffect(() => {
     if (!isOpen || imageData) return;
     const canvas = document.createElement('canvas');
@@ -67,154 +117,314 @@ export const ImageProcessingLabModal: React.FC<ImageProcessingLabModalProps> = (
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, 360, 360);
 
-    // Radial gradient + mechanical gear silhouette for testing both Auto-Trace and Halftone
-    const grad = ctx.createRadialGradient(180, 180, 20, 180, 180, 155);
-    grad.addColorStop(0, '#111827');
-    grad.addColorStop(0.55, '#374151');
-    grad.addColorStop(0.85, '#9ca3af');
-    grad.addColorStop(1, '#ffffff');
-    ctx.fillStyle = grad;
+    // Sharp outer frame + inner geometric emblem (great for verifying 90° corners + Cut/Engrave split)
+    ctx.fillStyle = '#111215';
+    ctx.fillRect(46, 46, 268, 268);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(68, 68, 224, 224);
+
+    // Inner emblem gear-cross silhouette
+    ctx.fillStyle = '#111215';
     ctx.beginPath();
-    ctx.arc(180, 180, 145, 0, Math.PI * 2);
+    ctx.arc(180, 180, 74, 0, Math.PI * 2);
     ctx.fill();
+    ctx.fillRect(160, 86, 40, 188);
+    ctx.fillRect(86, 160, 188, 40);
 
-    // Crisp mechanical gear teeth around perimeter
-    ctx.fillStyle = '#09090b';
-    const teeth = 12;
-    for (let i = 0; i < teeth; i++) {
-      const angle = (i * Math.PI * 2) / teeth;
-      ctx.save();
-      ctx.translate(180, 180);
-      ctx.rotate(angle);
-      ctx.fillRect(-14, -158, 28, 34);
-      ctx.restore();
-    }
-
-    // Center bore hole
+    // Inner bore
     ctx.fillStyle = '#ffffff';
     ctx.beginPath();
-    ctx.arc(180, 180, 42, 0, Math.PI * 2);
+    ctx.arc(180, 180, 30, 0, Math.PI * 2);
     ctx.fill();
 
-    const data = ctx.getImageData(0, 0, 360, 360);
-    setImageData(data);
+    // Small dust speckles to demonstrate Noise / turdsize cleanup
+    ctx.fillStyle = '#18181b';
+    ctx.fillRect(22, 24, 2, 2);
+    ctx.fillRect(334, 38, 2, 2);
+    ctx.fillRect(28, 330, 2, 2);
+
+    setImageData(ctx.getImageData(0, 0, 360, 360));
     setPreviewDataUrl(canvas.toDataURL('image/png'));
   }, [isOpen, imageData]);
 
-  const runWorkerPipeline = useCallback(
-    async (targetImgData: ImageData, currentOpts: ImageProcessingOptions) => {
-      setIsProcessing(true);
+  // Execute Desktop Trace off the main thread via real Web Worker
+  const runDesktopTrace = useCallback(
+    (img: ImageData, opts: DesktopTraceOptions) => {
+      const reqId = ++requestIdRef.current;
+      setIsTracing(true);
       setErrorMessage(null);
-      setProgress({ percent: 2, stage: 'بدء تشغيل Web Worker...' });
 
       try {
-        const res = await AxisLab_ImageProcessingEngine.processImageDataAsync(
-          targetImgData,
-          currentOpts,
-          (prog) => setProgress(prog)
-        );
-        setResult(res);
+        if (!workerRef.current && typeof Worker !== 'undefined') {
+          workerRef.current = new Worker(
+            new URL('../engines/AxisLab_DesktopTraceWorker.ts', import.meta.url),
+            { type: 'module' }
+          );
+        }
+        const worker = workerRef.current;
+        if (worker) {
+          worker.onmessage = (ev: MessageEvent<DesktopTraceWorkerResponse>) => {
+            const msg = ev.data;
+            if (!msg || msg.requestId !== requestIdRef.current) return;
+            setIsTracing(false);
+            if (msg.ok && msg.result) {
+              setTraceResult(msg.result);
+            } else {
+              setErrorMessage(msg.error || 'تعذر تتبع الصورة');
+            }
+          };
+          worker.onerror = () => {
+            if (reqId !== requestIdRef.current) return;
+            // Safe synchronous fallback if worker script is blocked
+            try {
+              const fallbackRes = runDesktopTraceFromRgba(img.data, img.width, img.height, opts);
+              setTraceResult(fallbackRes);
+            } catch (err: any) {
+              setErrorMessage(err?.message || 'حدث خطأ أثناء التتبع');
+            } finally {
+              setIsTracing(false);
+            }
+          };
+
+          const copy = new Uint8ClampedArray(img.data);
+          worker.postMessage(
+            {
+              requestId: reqId,
+              width: img.width,
+              height: img.height,
+              buffer: copy.buffer,
+              options: opts,
+            },
+            [copy.buffer]
+          );
+          return;
+        }
+      } catch {
+        // Fallback below
+      }
+
+      try {
+        const res = runDesktopTraceFromRgba(img.data, img.width, img.height, opts);
+        if (reqId === requestIdRef.current) setTraceResult(res);
       } catch (err: any) {
-        setErrorMessage(err?.message || 'حدث خطأ أثناء معالجة الصورة');
+        if (reqId === requestIdRef.current) setErrorMessage(err?.message || 'حدث خطأ أثناء التتبع');
       } finally {
-        setIsProcessing(false);
+        if (reqId === requestIdRef.current) setIsTracing(false);
       }
     },
     []
   );
 
-  // Trigger processing when imageData or options change (debounced)
+  // Debounced live update (200ms) for Desktop Trace
   useEffect(() => {
-    if (!isOpen || !imageData) return;
+    if (!isOpen || activeTab !== 'desktop_trace' || !imageData) return;
     const timer = window.setTimeout(() => {
-      runWorkerPipeline(imageData, options);
-    }, 180);
+      runDesktopTrace(imageData, traceOptions);
+    }, 200);
     return () => window.clearTimeout(timer);
-  }, [isOpen, imageData, options, runWorkerPipeline]);
+  }, [isOpen, activeTab, imageData, traceOptions, runDesktopTrace]);
+
+  // Debounced live update for legacy Halftone / Dither modes
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'halftone' || !imageData) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setIsHalftoneProcessing(true);
+      setErrorMessage(null);
+      setHalftoneProgress({ percent: 4, stage: 'بدء المعالجة...' });
+      try {
+        const res = await AxisLab_ImageProcessingEngine.processImageDataAsync(
+          imageData,
+          halftoneOptions,
+          (p) => {
+            if (!cancelled) setHalftoneProgress(p);
+          }
+        );
+        if (!cancelled) setHalftoneResult(res);
+      } catch (err: any) {
+        if (!cancelled) setErrorMessage(err?.message || 'حدث خطأ أثناء معالجة الصورة');
+      } finally {
+        if (!cancelled) setIsHalftoneProcessing(false);
+      }
+    }, 200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, activeTab, imageData, halftoneOptions]);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const inputEl = e.target;
+    const file = inputEl.files?.[0];
+    if (!file) {
+      inputEl.value = '';
+      return;
+    }
     setSourceFile(file);
     try {
       const extracted = await AxisLab_ImageProcessingEngine.extractImageDataFromSource(file, 720);
       const aspect = extracted.naturalHeight / Math.max(1, extracted.naturalWidth);
       setImageData(extracted.imageData);
       setPreviewDataUrl(extracted.previewDataUrl);
-      setOptions((prev) => ({
+      setTraceOptions((prev) => ({
+        ...prev,
+        targetHeightMm: Math.max(10, Math.round(prev.targetWidthMm * aspect)),
+      }));
+      setHalftoneOptions((prev) => ({
         ...prev,
         targetHeightMm: Math.max(10, Math.round(prev.targetWidthMm * aspect)),
       }));
     } catch (err: any) {
       setErrorMessage(err?.message || 'تعذر قراءة ملف الصورة');
+    } finally {
+      inputEl.value = '';
     }
   };
 
+  const applyPreset = (presetId: TracePresetId) => {
+    const preset = DESKTOP_TRACE_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    setActivePresetId(presetId);
+    setTraceOptions((prev) => ({ ...prev, ...preset.options }));
+  };
+
+  const updateTraceOpt = <K extends keyof DesktopTraceOptions>(
+    key: K,
+    value: DesktopTraceOptions[K]
+  ) => {
+    setActivePresetId(null);
+    setTraceOptions((prev) => ({ ...prev, [key]: value }));
+  };
+
   const handleDownloadSvg = () => {
-    if (!result) return;
-    const blob = new Blob([result.svgDocument], { type: 'image/svg+xml;charset=utf-8' });
+    const svg = activeTab === 'desktop_trace' ? traceResult?.svgDocument : halftoneResult?.svgDocument;
+    if (!svg) return;
+    const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `AxisLab_${result.mode}_${Date.now()}.svg`;
+    link.download = `AxisLab_Trace_${Date.now()}.svg`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
   };
 
+  const handleCommit = () => {
+    if (commitLockRef.current) return;
+    if (activeTab === 'desktop_trace') {
+      if (!traceResult || !traceResult.compoundAllD) return;
+      commitLockRef.current = true;
+      onCommitToWorkspace({
+        name: sourceFile ? sourceFile.name.replace(/\.[^/.]+$/, '') : 'DesktopTrace',
+        svgDocument: traceResult.svgDocument,
+        compoundPathData: traceResult.compoundAllD,
+        widthMm: traceResult.widthMm,
+        heightMm: traceResult.heightMm,
+        mode: 'AUTO_TRACE',
+      });
+      onClose();
+      return;
+    }
+    if (!halftoneResult || !halftoneResult.compoundPathData) return;
+    commitLockRef.current = true;
+    onCommitToWorkspace({
+      name: sourceFile ? sourceFile.name.replace(/\.[^/.]+$/, '') : `CAM_${halftoneResult.mode}`,
+      svgDocument: halftoneResult.svgDocument,
+      compoundPathData: halftoneResult.compoundPathData,
+      widthMm: halftoneResult.widthMm,
+      heightMm: halftoneResult.heightMm,
+      mode: halftoneResult.mode,
+    });
+    onClose();
+  };
+
   if (!isOpen) return null;
+
+  const busy = activeTab === 'desktop_trace' ? isTracing : isHalftoneProcessing;
+  const canCommit =
+    activeTab === 'desktop_trace'
+      ? Boolean(traceResult?.compoundAllD) && !isTracing
+      : Boolean(halftoneResult?.compoundPathData) && !isHalftoneProcessing;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4"
       dir="rtl"
     >
-      <div className="bg-zinc-950 border border-zinc-800 rounded-xl w-full max-w-6xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden text-zinc-100">
+      <div className="bg-[#0F1012] border border-[#2A2E35] rounded-xl w-full max-w-6xl max-h-[93vh] flex flex-col shadow-2xl overflow-hidden text-zinc-100">
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 bg-zinc-900/90 border-b border-zinc-800">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-amber-500/15 border border-amber-500/40 flex items-center justify-center text-amber-400">
-              <Cpu className="w-5 h-5" />
+        <div className="flex items-center justify-between gap-3 px-4 py-3 bg-[#16181C] border-b border-[#2A2E35]">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-[#C87D55]/15 border border-[#C87D55]/40 flex items-center justify-center text-[#C87D55] shrink-0">
+              <Cpu className="w-4 h-4" />
             </div>
-            <div>
-              <h2 className="text-sm font-bold text-zinc-100 flex items-center gap-2">
-                محرك الرؤية الحاسوبية والليزر الصناعي (AxisLab_ImageProcessingEngine)
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                  Web Worker Async
-                </span>
+            <div className="min-w-0">
+              <h2 className="text-sm font-bold text-zinc-100 truncate">
+                استوديو تتبع الصور وتحويل الفيكتور — AXIS LAB
               </h2>
-              <p className="text-[11px] text-zinc-400">
-                Otsu Dynamic Thresholding • Marching Squares + Bézier • Ramer-Douglas-Peucker • AM Halftone & Atkinson Dithering
+              <p className="text-[11px] text-zinc-400 truncate">
+                100% أوفلاين · Web Worker · حفظ الزوايا (alphamax) · تنظيف الشوائب · فصل CUT / ENGRAVE
               </p>
             </div>
           </div>
-          <button
-            onClick={onClose}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors"
-            title="إغلاق"
-          >
-            <X className="w-5 h-5" />
-          </button>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center rounded-lg bg-[#0F1012] border border-[#2A2E35] p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setActiveTab('desktop_trace')}
+                className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
+                  activeTab === 'desktop_trace'
+                    ? 'bg-[#C87D55] text-[#0F1012]'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                تتبع سطح المكتب
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('halftone')}
+                className={`px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
+                  activeTab === 'halftone'
+                    ? 'bg-[#C87D55] text-[#0F1012]'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                هافتون / تنقيط
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-[#1E2126] transition-colors cursor-pointer"
+              title="إغلاق"
+              aria-label="إغلاق"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x lg:divide-x-reverse divide-zinc-800">
-          {/* Right Column: Engineering Controls (5 cols) */}
-          <div className="lg:col-span-5 p-4 space-y-4 bg-zinc-900/40 overflow-y-auto">
-            {/* Upload & Physical Dimensions */}
-            <div className="p-3.5 rounded-lg bg-zinc-900 border border-zinc-800 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
-                  <Upload className="w-3.5 h-3.5 text-amber-400" />
-                  مصدر الصورة والأبعاد الفيزيائية (mm)
+        <div className="flex-1 overflow-y-auto grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x lg:divide-x-reverse divide-[#2A2E35]">
+          {/* Controls Column (5 cols) */}
+          <div className="lg:col-span-5 p-4 space-y-3.5 bg-[#16181C]/70 overflow-y-auto">
+            {/* Upload & Dimensions */}
+            <div className="p-3 rounded-lg bg-[#1E2126] border border-[#2A2E35] space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5 truncate">
+                  <Upload className="w-3.5 h-3.5 text-[#C87D55] shrink-0" />
+                  {sourceFile ? sourceFile.name : 'الصورة المصدر والأبعاد (مم)'}
                 </span>
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="px-3 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold text-xs transition-colors"
+                  className="px-3 py-1.5 rounded-md bg-[#C87D55] hover:bg-[#9E5B37] text-[#0F1012] font-bold text-xs transition-colors shrink-0 cursor-pointer"
                 >
-                  اختيار صورة (PNG / JPG)
+                  اختيار صورة
                 </button>
                 <input
                   ref={fileInputRef}
@@ -224,464 +434,562 @@ export const ImageProcessingLabModal: React.FC<ImageProcessingLabModalProps> = (
                   onChange={handleFileUpload}
                 />
               </div>
-
-              <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">العرض على اللوح (mm)</label>
+                  <label className="block text-[10px] text-zinc-400 mb-1">العرض على اللوح (mm)</label>
                   <input
                     type="number"
                     min={10}
                     max={2000}
-                    value={options.targetWidthMm}
-                    onChange={(e) =>
-                      setOptions((prev) => ({
-                        ...prev,
-                        targetWidthMm: Math.max(10, Number(e.target.value) || 100),
-                      }))
-                    }
-                    className="w-full px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-800 text-xs font-mono text-zinc-100"
+                    value={activeTab === 'desktop_trace' ? traceOptions.targetWidthMm : halftoneOptions.targetWidthMm}
+                    onChange={(e) => {
+                      const v = Math.max(10, Number(e.target.value) || 100);
+                      if (activeTab === 'desktop_trace') updateTraceOpt('targetWidthMm', v);
+                      else setHalftoneOptions((p) => ({ ...p, targetWidthMm: v }));
+                    }}
+                    className="w-full px-2.5 py-1 rounded bg-[#0F1012] border border-[#2A2E35] text-xs font-mono text-zinc-100 focus:border-[#C87D55] outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] text-zinc-400 mb-1">الارتفاع على اللوح (mm)</label>
+                  <label className="block text-[10px] text-zinc-400 mb-1">الارتفاع على اللوح (mm)</label>
                   <input
                     type="number"
                     min={10}
                     max={2000}
-                    value={options.targetHeightMm}
-                    onChange={(e) =>
-                      setOptions((prev) => ({
-                        ...prev,
-                        targetHeightMm: Math.max(10, Number(e.target.value) || 100),
-                      }))
-                    }
-                    className="w-full px-2.5 py-1.5 rounded bg-zinc-950 border border-zinc-800 text-xs font-mono text-zinc-100"
+                    value={activeTab === 'desktop_trace' ? traceOptions.targetHeightMm : halftoneOptions.targetHeightMm}
+                    onChange={(e) => {
+                      const v = Math.max(10, Number(e.target.value) || 100);
+                      if (activeTab === 'desktop_trace') updateTraceOpt('targetHeightMm', v);
+                      else setHalftoneOptions((p) => ({ ...p, targetHeightMm: v }));
+                    }}
+                    className="w-full px-2.5 py-1 rounded bg-[#0F1012] border border-[#2A2E35] text-xs font-mono text-zinc-100 focus:border-[#C87D55] outline-none"
                   />
                 </div>
               </div>
             </div>
 
-            {/* Engine Mode Selector */}
-            <div className="p-3.5 rounded-lg bg-zinc-900 border border-zinc-800 space-y-2.5">
-              <label className="block text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5 text-sky-400" />
-                نمط المعالجة الصناعية (CAM Mode)
-              </label>
-              <div className="grid grid-cols-2 gap-2">
-                {[
-                  {
-                    id: 'AUTO_TRACE' as ImageProcessingMode,
-                    label: 'تتبع شعاعي (Auto-Trace)',
-                    sub: 'Otsu + Bézier + RDP',
-                  },
-                  {
-                    id: 'AM_HALFTONE' as ImageProcessingMode,
-                    label: 'هافتون ترددي (AM Halftone)',
-                    sub: 'LPI + Screen Angle',
-                  },
-                  {
-                    id: 'ATKINSON_DITHER' as ImageProcessingMode,
-                    label: 'تنقيط أتكينسون (Atkinson)',
-                    sub: 'مضاد لاحتراق الخشب',
-                  },
-                  {
-                    id: 'FLOYD_STEINBERG_DITHER' as ImageProcessingMode,
-                    label: 'فلويد-شتاينبرغ (Floyd)',
-                    sub: 'تدرج فوتوغرافي ناعم',
-                  },
-                ].map((item) => {
-                  const active = options.mode === item.id;
-                  return (
+            {activeTab === 'desktop_trace' ? (
+              <>
+                {/* 3 One-Click Presets */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold text-zinc-400">قوالب سريعة (بضغطة واحدة)</div>
+                  <div className="grid grid-cols-1 gap-1.5">
+                    {DESKTOP_TRACE_PRESETS.map((preset) => {
+                      const active = activePresetId === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => applyPreset(preset.id)}
+                          className={`text-right px-3 py-2 rounded-lg border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#C87D55]/15 border-[#C87D55] text-zinc-100'
+                              : 'bg-[#1E2126] border-[#2A2E35] text-zinc-300 hover:border-[#C87D55]/50'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-xs font-bold">{preset.label}</span>
+                            {active && <span className="w-2 h-2 rounded-full bg-[#C87D55]" />}
+                          </div>
+                          <div className="text-[10px] text-zinc-400 mt-0.5">{preset.subtitle}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Core Visible Sliders ONLY (Debounce 200ms) */}
+                <div className="p-3 rounded-lg bg-[#1E2126] border border-[#2A2E35] space-y-3.5">
+                  {/* Threshold */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-semibold text-zinc-200">
+                        العتبة (Threshold)
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateTraceOpt(
+                              'thresholdMode',
+                              traceOptions.thresholdMode === 'otsu' ? 'manual' : 'otsu'
+                            )
+                          }
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer transition-colors ${
+                            traceOptions.thresholdMode === 'otsu'
+                              ? 'bg-[#C87D55]/20 border-[#C87D55] text-[#C87D55]'
+                              : 'bg-[#0F1012] border-[#2A2E35] text-zinc-400 hover:text-zinc-200'
+                          }`}
+                        >
+                          تلقائي Otsu
+                        </button>
+                        <span className="text-[11px] font-mono text-[#C87D55] w-8 text-left">
+                          {traceOptions.thresholdMode === 'otsu'
+                            ? traceResult?.metrics.computedThreshold ?? '—'
+                            : traceOptions.threshold}
+                        </span>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={254}
+                      value={traceOptions.threshold}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setActivePresetId(null);
+                        setTraceOptions((p) => ({
+                          ...p,
+                          threshold: v,
+                          thresholdMode: p.thresholdMode === 'adaptive_bradley' ? 'adaptive_bradley' : 'manual',
+                        }));
+                      }}
+                      className="w-full accent-[#C87D55] cursor-pointer"
+                    />
+                  </div>
+
+                  {/* Corner Threshold / alphamax */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-zinc-200">حفظ الزوايا (Corners / alphamax)</span>
+                      <span className="font-mono text-[#C87D55]">
+                        {traceOptions.cornerAlphaMax.toFixed(2)}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.33}
+                      step={0.01}
+                      value={traceOptions.cornerAlphaMax}
+                      onChange={(e) => updateTraceOpt('cornerAlphaMax', Number(e.target.value))}
+                      className="w-full accent-[#C87D55] cursor-pointer"
+                    />
+                    <div className="flex justify-between text-[10px] text-zinc-500">
+                      <span>0.00 زوايا حادة</span>
+                      <span>0.85 قياسي (90°)</span>
+                      <span>1.33 منحني</span>
+                    </div>
+                  </div>
+
+                  {/* Curve Optimization / opttolerance */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-zinc-200">النعومة (Optimize / opttolerance)</span>
+                      <span className="font-mono text-[#C87D55]">
+                        {traceOptions.optTolerance.toFixed(2)}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2}
+                      step={0.05}
+                      value={traceOptions.optTolerance}
+                      onChange={(e) => updateTraceOpt('optTolerance', Number(e.target.value))}
+                      className="w-full accent-[#C87D55] cursor-pointer"
+                    />
+                  </div>
+
+                  {/* Noise / Despeckle / turdsize */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-zinc-200">تنظيف الشوائب (Noise / turdsize)</span>
+                      <span className="font-mono text-[#C87D55]">
+                        {traceOptions.turdSizePx2} px²
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1}
+                      max={100}
+                      step={1}
+                      value={traceOptions.turdSizePx2}
+                      onChange={(e) => updateTraceOpt('turdSizePx2', Number(e.target.value))}
+                      className="w-full accent-[#C87D55] cursor-pointer"
+                    />
+                  </div>
+                </div>
+
+                {/* Collapsible Advanced Section (Collapsed by default) */}
+                <div className="rounded-lg bg-[#1E2126] border border-[#2A2E35] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setAdvancedOpen((v) => !v)}
+                    className="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold text-zinc-300 hover:text-zinc-100 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Sliders className="w-3.5 h-3.5 text-[#C87D55]" />
+                      إعدادات متقدمة (Cutoff · Adaptive · Centerline · Offset)
+                    </span>
+                    {advancedOpen ? (
+                      <ChevronUp className="w-4 h-4 text-zinc-400" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-zinc-400" />
+                    )}
+                  </button>
+
+                  {advancedOpen && (
+                    <div className="px-3 pb-3 pt-1.5 border-t border-[#2A2E35] space-y-3 text-xs">
+                      {/* Cutoff */}
+                      <div className="space-y-1">
+                        <div className="flex justify-between">
+                          <span className="text-zinc-300">قص الظلال الفاتحة (Cutoff)</span>
+                          <span className="font-mono text-[#C87D55]">{traceOptions.cutoff}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={255}
+                          value={traceOptions.cutoff}
+                          onChange={(e) => updateTraceOpt('cutoff', Number(e.target.value))}
+                          className="w-full accent-[#C87D55] cursor-pointer"
+                        />
+                      </div>
+
+                      {/* Path Fitting % */}
+                      <div className="space-y-1">
+                        <div className="flex justify-between">
+                          <span className="text-zinc-300">دقة الالتصاق (Path Fitting)</span>
+                          <span className="font-mono text-[#C87D55]">{traceOptions.pathFittingPct}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={traceOptions.pathFittingPct}
+                          onChange={(e) => updateTraceOpt('pathFittingPct', Number(e.target.value))}
+                          className="w-full accent-[#C87D55] cursor-pointer"
+                        />
+                      </div>
+
+                      {/* Toggles Grid */}
+                      <div className="grid grid-cols-2 gap-2 pt-0.5">
+                        <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={traceOptions.thresholdMode === 'adaptive_bradley'}
+                            onChange={(e) =>
+                              updateTraceOpt(
+                                'thresholdMode',
+                                e.target.checked ? 'adaptive_bradley' : 'otsu'
+                              )
+                            }
+                            className="accent-[#C87D55]"
+                          />
+                          عتبة Adaptive Bradley
+                        </label>
+                        <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={traceOptions.ignoreWhite}
+                            onChange={(e) => updateTraceOpt('ignoreWhite', e.target.checked)}
+                            className="accent-[#C87D55]"
+                          />
+                          تجاهل الخلفية البيضاء
+                        </label>
+                        <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={traceOptions.denoiseMedian}
+                            onChange={(e) => updateTraceOpt('denoiseMedian', e.target.checked)}
+                            className="accent-[#C87D55]"
+                          />
+                          تنظيف كاميرا (Median)
+                        </label>
+                        <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={traceOptions.invert}
+                            onChange={(e) => updateTraceOpt('invert', e.target.checked)}
+                            className="accent-[#C87D55]"
+                          />
+                          عكس الأبيض/الأسود
+                        </label>
+                        <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer col-span-2">
+                          <input
+                            type="checkbox"
+                            checked={traceOptions.centerlineMode}
+                            onChange={(e) => updateTraceOpt('centerlineMode', e.target.checked)}
+                            className="accent-[#C87D55]"
+                          />
+                          سكتش / خط وسط مفرد (Centerline · Zhang-Suen)
+                        </label>
+                        <label className="flex items-center gap-2 text-[11px] text-zinc-300 cursor-pointer col-span-2">
+                          <input
+                            type="checkbox"
+                            checked={traceOptions.autoCutEngraveSplit}
+                            disabled={traceOptions.centerlineMode}
+                            onChange={(e) => updateTraceOpt('autoCutEngraveSplit', e.target.checked)}
+                            className="accent-[#C87D55]"
+                          />
+                          فصل تلقائي: محيط CUT (أحمر) + تفاصيل ENGRAVE (أزرق)
+                        </label>
+                      </div>
+
+                      {traceOptions.autoCutEngraveSplit && !traceOptions.centerlineMode && (
+                        <div className="space-y-1 pt-1 border-t border-[#2A2E35]">
+                          <div className="flex justify-between">
+                            <span className="text-zinc-300">هامش القص الخارجي (Offset Contour)</span>
+                            <span className="font-mono text-[#C87D55]">
+                              {traceOptions.offsetContourMm.toFixed(1)} mm
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0}
+                            max={10}
+                            step={0.5}
+                            value={traceOptions.offsetContourMm}
+                            onChange={(e) => updateTraceOpt('offsetContourMm', Number(e.target.value))}
+                            className="w-full accent-[#C87D55] cursor-pointer"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              /* Preserved Legacy Halftone / Dither Controls */
+              <div className="p-3 rounded-lg bg-[#1E2126] border border-[#2A2E35] space-y-3 text-xs">
+                <div className="font-semibold text-zinc-200 flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-[#C87D55]" />
+                  وضع الهافتون والتنقيط لليزر
+                </div>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {(
+                    [
+                      ['AM_HALFTONE', 'AM Halftone (نقاط شبكية مائلة)'],
+                      ['ATKINSON_DITHER', 'Atkinson Dither (تدرج واضح للخشب)'],
+                      ['FLOYD_STEINBERG_DITHER', 'Floyd-Steinberg (صور فوتوغرافية)'],
+                    ] as [ImageProcessingMode, string][]
+                  ).map(([m, label]) => (
                     <button
-                      key={item.id}
+                      key={m}
                       type="button"
-                      onClick={() => setOptions((prev) => ({ ...prev, mode: item.id }))}
-                      className={`p-2.5 rounded-lg border text-right transition-all ${
-                        active
-                          ? 'bg-sky-500/15 border-sky-500 text-sky-300 shadow-sm'
-                          : 'bg-zinc-950/70 border-zinc-800 text-zinc-400 hover:border-zinc-700'
+                      onClick={() => setHalftoneOptions((p) => ({ ...p, mode: m }))}
+                      className={`text-right px-3 py-2 rounded border transition-colors cursor-pointer ${
+                        halftoneOptions.mode === m
+                          ? 'bg-[#C87D55]/15 border-[#C87D55] text-zinc-100'
+                          : 'bg-[#0F1012] border-[#2A2E35] text-zinc-400 hover:text-zinc-200'
                       }`}
                     >
-                      <div className="text-xs font-bold">{item.label}</div>
-                      <div className="text-[10px] opacity-75 font-mono mt-0.5">{item.sub}</div>
+                      {label}
                     </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Pre-processing & Otsu Binarization */}
-            <div className="p-3.5 rounded-lg bg-zinc-900 border border-zinc-800 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-                  المعالجة المسبقة وخوارزمية Otsu
-                </span>
-                <label className="flex items-center gap-1.5 text-[11px] text-zinc-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={options.invert}
-                    onChange={(e) => setOptions((prev) => ({ ...prev, invert: e.target.checked }))}
-                    className="rounded border-zinc-700 bg-zinc-950 text-amber-500"
-                  />
-                  عكس الأقطاب (Invert)
-                </label>
-              </div>
-
-              <div className="flex items-center justify-between bg-zinc-950/80 px-3 py-2 rounded border border-zinc-800">
-                <label className="flex items-center gap-2 text-xs text-zinc-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={options.useOtsuAutoThreshold}
-                    onChange={(e) =>
-                      setOptions((prev) => ({ ...prev, useOtsuAutoThreshold: e.target.checked }))
-                    }
-                    className="rounded border-zinc-700 bg-zinc-950 text-emerald-500"
-                  />
-                  عتبة أوتسو الذكية (Otsu&apos;s Method)
-                </label>
-                <span className="text-xs font-mono text-emerald-400">
-                  T = {result?.metrics.computedOtsuThreshold ?? 128}
-                </span>
-              </div>
-
-              {!options.useOtsuAutoThreshold && (
-                <div>
-                  <div className="flex justify-between text-[11px] text-zinc-400 mb-1">
-                    <span>عتبة التباين اليدوية (Threshold)</span>
-                    <span className="font-mono text-amber-400">{options.manualThreshold}</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={5}
-                    max={250}
-                    value={options.manualThreshold}
-                    onChange={(e) =>
-                      setOptions((prev) => ({ ...prev, manualThreshold: Number(e.target.value) }))
-                    }
-                    className="w-full accent-amber-500"
-                  />
+                  ))}
                 </div>
-              )}
-
-              <div>
-                <div className="flex justify-between text-[11px] text-zinc-400 mb-1">
-                  <span>تنعيم التشويش (Gaussian Blur σ)</span>
-                  <span className="font-mono text-sky-400">{options.gaussianSigma.toFixed(1)} px</span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={3.0}
-                  step={0.1}
-                  value={options.gaussianSigma}
-                  onChange={(e) =>
-                    setOptions((prev) => ({ ...prev, gaussianSigma: Number(e.target.value) }))
-                  }
-                  className="w-full accent-sky-500"
-                />
-              </div>
-            </div>
-
-            {/* Mode-Specific Parameters */}
-            {options.mode === 'AUTO_TRACE' ? (
-              <div className="p-3.5 rounded-lg bg-zinc-900 border border-zinc-800 space-y-3">
-                <div className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
-                  <Sliders className="w-3.5 h-3.5 text-amber-400" />
-                  التبسيط الصناعي للمسارات (Ramer-Douglas-Peucker)
-                </div>
-
-                <div>
-                  <div className="flex justify-between text-[11px] text-zinc-400 mb-1">
-                    <span>تسامح تبسيط العقد (RDP Tolerance)</span>
-                    <span className="font-mono text-amber-400">{options.rdpToleranceMm.toFixed(2)} mm</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.02}
-                    max={0.8}
-                    step={0.02}
-                    value={options.rdpToleranceMm}
-                    onChange={(e) =>
-                      setOptions((prev) => ({ ...prev, rdpToleranceMm: Number(e.target.value) }))
-                    }
-                    className="w-full accent-amber-500"
-                  />
-                  <p className="text-[10px] text-zinc-500 mt-1">
-                    يمنع اهتزاز رأس الليزر (Stepper Stuttering) ويقلص حجم ملف DXF لماكينات Ruida.
-                  </p>
-                </div>
-
-                <div className="flex items-center justify-between pt-1">
-                  <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={options.enableBezierSmoothing}
-                      onChange={(e) =>
-                        setOptions((prev) => ({ ...prev, enableBezierSmoothing: e.target.checked }))
-                      }
-                      className="rounded border-zinc-700 bg-zinc-950 text-amber-500"
-                    />
-                    تحويل الحواف إلى منحنيات بيزيه (Cubic Bézier Fitting)
-                  </label>
-                </div>
-              </div>
-            ) : (
-              <div className="p-3.5 rounded-lg bg-zinc-900 border border-zinc-800 space-y-3">
-                <div className="text-xs font-semibold text-zinc-200 flex items-center gap-1.5">
-                  <Grid className="w-3.5 h-3.5 text-amber-400" />
-                  إعدادات الشبكة وتعويض اتساع النقطة (Dot Gain & LPI)
-                </div>
-
-                <div>
-                  <div className="flex justify-between text-[11px] text-zinc-400 mb-1">
-                    <span>كثافة الخطوط بالبوصة (LPI - Lines Per Inch)</span>
-                    <span className="font-mono text-amber-400">{options.lpi} LPI</span>
+                <div className="space-y-1">
+                  <div className="flex justify-between">
+                    <span className="text-zinc-300">الكثافة (LPI)</span>
+                    <span className="font-mono text-[#C87D55]">{halftoneOptions.lpi} LPI</span>
                   </div>
                   <input
                     type="range"
                     min={20}
                     max={110}
-                    step={5}
-                    value={options.lpi}
-                    onChange={(e) =>
-                      setOptions((prev) => ({ ...prev, lpi: Number(e.target.value) }))
-                    }
-                    className="w-full accent-amber-500"
+                    value={halftoneOptions.lpi}
+                    onChange={(e) => setHalftoneOptions((p) => ({ ...p, lpi: Number(e.target.value) }))}
+                    className="w-full accent-[#C87D55] cursor-pointer"
                   />
                 </div>
-
-                {options.mode === 'AM_HALFTONE' && (
-                  <div>
-                    <div className="flex justify-between text-[11px] text-zinc-400 mb-1">
-                      <span>زاوية الشبكة لمنع المواريه (Screen Angle)</span>
-                      <span className="font-mono text-sky-400">{options.screenAngleDeg}°</span>
-                    </div>
-                    <div className="flex gap-2">
-                      {[15, 22.5, 45, 0].map((ang) => (
-                        <button
-                          key={ang}
-                          type="button"
-                          onClick={() => setOptions((prev) => ({ ...prev, screenAngleDeg: ang }))}
-                          className={`flex-1 py-1 rounded text-xs font-mono border ${
-                            options.screenAngleDeg === ang
-                              ? 'bg-sky-500/20 border-sky-500 text-sky-300 font-bold'
-                              : 'bg-zinc-950 border-zinc-800 text-zinc-400'
-                          }`}
-                        >
-                          {ang}°
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div>
-                  <div className="flex justify-between text-[11px] text-zinc-400 mb-1">
-                    <span>تعويض الكيرف واتساع شعاع الليزر (Dot Gain / Kerf)</span>
-                    <span className="font-mono text-emerald-400">
-                      {options.dotGainBeamSpotMm.toFixed(2)} mm
-                    </span>
+                <div className="space-y-1">
+                  <div className="flex justify-between">
+                    <span className="text-zinc-300">قطر شعاع الليزر (Kerf Spot)</span>
+                    <span className="font-mono text-[#C87D55]">{halftoneOptions.dotGainBeamSpotMm.toFixed(2)} mm</span>
                   </div>
                   <input
                     type="range"
-                    min={0}
-                    max={0.35}
+                    min={0.05}
+                    max={0.4}
                     step={0.01}
-                    value={options.dotGainBeamSpotMm}
-                    onChange={(e) =>
-                      setOptions((prev) => ({
-                        ...prev,
-                        dotGainBeamSpotMm: Number(e.target.value),
-                      }))
-                    }
-                    className="w-full accent-emerald-500"
+                    value={halftoneOptions.dotGainBeamSpotMm}
+                    onChange={(e) => setHalftoneOptions((p) => ({ ...p, dotGainBeamSpotMm: Number(e.target.value) }))}
+                    className="w-full accent-[#C87D55] cursor-pointer"
                   />
-                  <p className="text-[10px] text-zinc-500 mt-1">
-                    يقلص قطر كل نقطة برمجياً بمقدار قطر بؤرة الشعاع لمنع تداخل النقاط واحتراق الخشب.
-                  </p>
+                </div>
+                <div className="text-[11px] text-zinc-400">
+                  {halftoneProgress.stage} ({halftoneProgress.percent}%)
                 </div>
               </div>
             )}
           </div>
 
-          {/* Left Column: Live Split Preview & Ruida Metrics (7 cols) */}
-          <div className="lg:col-span-7 p-4 flex flex-col justify-between bg-zinc-950 space-y-4">
-            {/* Progress Bar Banner */}
-            <div className="p-3 rounded-lg bg-zinc-900 border border-zinc-800 space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="flex items-center gap-2 text-zinc-200 font-medium">
-                  {isProcessing ? (
-                    <RefreshCw className="w-3.5 h-3.5 text-amber-400 animate-spin" />
-                  ) : (
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                  )}
-                  {progress.stage}
-                </span>
-                <span className="font-mono text-amber-400 font-bold">{progress.percent}%</span>
+          {/* Preview & Telemetry Column (7 cols) */}
+          <div className="lg:col-span-7 p-4 flex flex-col gap-3 bg-[#0F1012]">
+            {/* Preview Header */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs text-zinc-300">
+                <Scissors className="w-3.5 h-3.5 text-[#C87D55]" />
+                <span>المعاينة الفيكتورية</span>
+                {busy && (
+                  <span className="inline-flex items-center gap-1 text-[11px] text-[#C87D55]">
+                    <RefreshCw className="w-3 h-3 animate-spin" />
+                    جاري التتبع...
+                  </span>
+                )}
               </div>
-              <div className="w-full h-2 rounded-full bg-zinc-800 overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-l from-amber-400 to-emerald-500 transition-all duration-150"
-                  style={{ width: `${Math.min(100, Math.max(0, progress.percent))}%` }}
-                />
-              </div>
+              {activeTab === 'desktop_trace' && (
+                <div className="flex items-center rounded-md bg-[#16181C] border border-[#2A2E35] p-0.5 text-[10px]">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewOverlay('vector')}
+                    className={`px-2 py-0.5 rounded cursor-pointer ${
+                      previewOverlay === 'vector' ? 'bg-[#C87D55] text-[#0F1012] font-bold' : 'text-zinc-400'
+                    }`}
+                  >
+                    فيكتور فقط
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewOverlay('overlay')}
+                    className={`px-2 py-0.5 rounded cursor-pointer flex items-center gap-1 ${
+                      previewOverlay === 'overlay' ? 'bg-[#C87D55] text-[#0F1012] font-bold' : 'text-zinc-400'
+                    }`}
+                  >
+                    <Eye className="w-3 h-3" />
+                    صورة + فيكتور
+                  </button>
+                </div>
+              )}
             </div>
 
             {errorMessage && (
-              <div className="p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-xs text-red-300">
+              <div className="px-3 py-2 rounded-lg bg-[#9E5B37]/20 border border-[#C87D55] text-xs text-zinc-100">
                 {errorMessage}
               </div>
             )}
 
-            {/* Split Visual Viewport */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 flex-1 min-h-[300px]">
-              {/* Source Raster Card */}
-              <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 flex flex-col overflow-hidden">
-                <div className="px-3 py-1.5 bg-zinc-900 border-b border-zinc-800 text-[11px] text-zinc-400 flex justify-between">
-                  <span>الصورة النقطية الأصلية (Raster Input)</span>
-                  <span className="font-mono">
-                    {imageData ? `${imageData.width}×${imageData.height}px` : ''}
-                  </span>
-                </div>
-                <div className="flex-1 flex items-center justify-center p-3 bg-zinc-950/60">
-                  {previewDataUrl ? (
-                    <img
-                      src={previewDataUrl}
-                      alt="Raster Source"
-                      className="max-h-64 max-w-full object-contain rounded border border-zinc-800"
-                    />
-                  ) : (
-                    <span className="text-xs text-zinc-500">لا توجد صورة</span>
-                  )}
-                </div>
-              </div>
-
-              {/* Vector / Halftone SVG Output Card */}
-              <div className="rounded-lg border border-zinc-800 bg-zinc-900/50 flex flex-col overflow-hidden">
-                <div className="px-3 py-1.5 bg-zinc-900 border-b border-zinc-800 text-[11px] text-zinc-400 flex justify-between">
-                  <span>المخرج الشعاعي الموحد (Compound SVG Path)</span>
-                  <span className="font-mono text-emerald-400">
-                    {result ? `${result.widthMm}×${result.heightMm} mm` : ''}
-                  </span>
-                </div>
-                <div className="flex-1 flex items-center justify-center p-3 bg-white">
-                  {result && result.compoundPathData ? (
-                    <svg
-                      viewBox={`0 0 ${result.widthMm} ${result.heightMm}`}
-                      className="max-h-64 max-w-full w-full h-full object-contain"
-                    >
+            {/* Preview Canvas */}
+            <div className="flex-1 min-h-[300px] rounded-xl bg-[#16181C] border border-[#2A2E35] flex items-center justify-center p-4 overflow-hidden relative">
+              {activeTab === 'desktop_trace' && traceResult ? (
+                <div className="relative w-full h-full max-h-[430px] flex items-center justify-center">
+                  <svg
+                    viewBox={`0 0 ${traceResult.widthMm} ${traceResult.heightMm}`}
+                    className="w-full h-full max-h-[420px] rounded border border-[#2A2E35] bg-white"
+                    preserveAspectRatio="xMidYMid meet"
+                  >
+                    {previewOverlay === 'overlay' && previewDataUrl && (
+                      <image
+                        href={previewDataUrl}
+                        x="0"
+                        y="0"
+                        width={traceResult.widthMm}
+                        height={traceResult.heightMm}
+                        opacity={0.32}
+                        preserveAspectRatio="none"
+                      />
+                    )}
+                    {traceResult.compoundEngraveD && (
                       <path
-                        d={result.compoundPathData}
-                        fill={result.mode === 'AUTO_TRACE' ? 'none' : '#18181b'}
-                        stroke={result.mode === 'AUTO_TRACE' ? '#dc2626' : 'none'}
-                        strokeWidth={
-                          result.mode === 'AUTO_TRACE'
-                            ? Math.max(0.25, result.widthMm * 0.004)
-                            : 0
-                        }
+                        d={traceResult.compoundEngraveD}
+                        fill="none"
+                        stroke="#3b82f6"
+                        strokeWidth={Math.max(0.3, traceResult.widthMm * 0.0045)}
                         fillRule="evenodd"
                       />
-                    </svg>
-                  ) : (
-                    <span className="text-xs text-zinc-500">لا توجد مسارات مستخرجة</span>
-                  )}
+                    )}
+                    {traceResult.compoundCutD && (
+                      <path
+                        d={traceResult.compoundCutD}
+                        fill="none"
+                        stroke="#ef4444"
+                        strokeWidth={Math.max(0.35, traceResult.widthMm * 0.005)}
+                        fillRule="evenodd"
+                      />
+                    )}
+                  </svg>
                 </div>
-              </div>
+              ) : activeTab === 'halftone' && halftoneResult?.compoundPathData ? (
+                <svg
+                  viewBox={`0 0 ${halftoneResult.widthMm} ${halftoneResult.heightMm}`}
+                  className="w-full h-full max-h-[420px] rounded border border-[#2A2E35] bg-white"
+                  preserveAspectRatio="xMidYMid meet"
+                >
+                  <path d={halftoneResult.compoundPathData} fill="#111215" fillRule="evenodd" />
+                </svg>
+              ) : (
+                <span className="text-xs text-zinc-500">اختر صورة لبدء التتبع الاحترافي</span>
+              )}
             </div>
 
-            {/* Diagnostic & Ruida Controller Telemetry */}
-            {result && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800">
-                  <div className="text-[10px] text-zinc-400">العقد قبل/بعد RDP</div>
+            {/* Live Nodes Count Telemetry Strip */}
+            {activeTab === 'desktop_trace' && traceResult && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="p-2.5 rounded-lg bg-[#16181C] border border-[#2A2E35]">
+                  <div className="text-[10px] text-zinc-400">Nodes Count (قبل ← بعد)</div>
                   <div className="text-xs font-mono font-bold text-zinc-100 mt-0.5">
-                    {result.metrics.rawNodeCount.toLocaleString()} →{' '}
-                    <span className="text-emerald-400">
-                      {result.metrics.simplifiedNodeCount.toLocaleString()}
+                    {traceResult.metrics.nodesBefore.toLocaleString()} →{' '}
+                    <span className="text-[#C87D55]">
+                      {traceResult.metrics.nodesAfter.toLocaleString()}
                     </span>
                   </div>
-                  <div className="text-[10px] text-emerald-400 font-mono">
-                    تقليص {result.metrics.nodeReductionPercent}% من الذاكرة
+                  <div className="text-[10px] font-mono text-zinc-400">
+                    تقليص {traceResult.metrics.nodeReductionPercent}%
                   </div>
                 </div>
 
-                <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800">
-                  <div className="text-[10px] text-zinc-400">
-                    {result.mode === 'AUTO_TRACE' ? 'الحواف المغلقة (Contours)' : 'عدد نقاط الليزر (Dots)'}
+                <div className="p-2.5 rounded-lg bg-[#16181C] border border-[#2A2E35]">
+                  <div className="text-[10px] text-zinc-400">المسارات (CUT / ENGRAVE)</div>
+                  <div className="text-xs font-mono font-bold mt-0.5 flex items-center gap-2">
+                    <span className="text-red-400">CUT {traceResult.metrics.cutPathsCount}</span>
+                    <span className="text-blue-400">ENG {traceResult.metrics.engravePathsCount}</span>
                   </div>
-                  <div className="text-sm font-mono font-bold text-amber-400 mt-0.5">
-                    {result.metrics.contourOrDotCount.toLocaleString()}
-                  </div>
-                  <div className="text-[10px] text-zinc-500 font-mono">مسار مركب واحد (1 Path)</div>
-                </div>
-
-                <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800">
-                  <div className="text-[10px] text-zinc-400">عتبة أوتسو (Otsu Threshold)</div>
-                  <div className="text-sm font-mono font-bold text-sky-400 mt-0.5">
-                    {result.metrics.computedOtsuThreshold} / 255
-                  </div>
-                  <div className="text-[10px] text-zinc-500 font-mono">
-                    زمن الـ Worker: {result.metrics.processingTimeMs} ms
+                  <div className="text-[10px] font-mono text-zinc-400">
+                    زوايا حادة محفوظة: {traceResult.metrics.sharpCornersPreserved}
                   </div>
                 </div>
 
-                <div className="p-2.5 rounded-lg bg-zinc-900 border border-zinc-800">
-                  <div className="text-[10px] text-zinc-400">زمن التنفيذ التقديري (Ruida)</div>
-                  <div className="text-sm font-mono font-bold text-zinc-100 mt-0.5 flex items-center gap-1">
-                    <Activity className="w-3.5 h-3.5 text-emerald-400" />
-                    ~{result.metrics.estimatedLaserTimeSec} ثانية
+                <div className="p-2.5 rounded-lg bg-[#16181C] border border-[#2A2E35]">
+                  <div className="text-[10px] text-zinc-400">الشوائب المحذوفة</div>
+                  <div className="text-sm font-mono font-bold text-[#C87D55] mt-0.5">
+                    {traceResult.metrics.discardedSpeckles}
                   </div>
-                  <div className="text-[10px] text-zinc-500 font-mono">
-                    {result.metrics.effectivePitchMm > 0
-                      ? `Pitch: ${result.metrics.effectivePitchMm} mm`
-                      : 'Closed Bézier Loops'}
+                  <div className="text-[10px] font-mono text-zinc-400">
+                    حد {traceOptions.turdSizePx2} px²
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded-lg bg-[#16181C] border border-[#2A2E35]">
+                  <div className="text-[10px] text-zinc-400">المقاس والزمن</div>
+                  <div className="text-xs font-mono font-bold text-zinc-100 mt-0.5">
+                    {traceResult.widthMm}×{traceResult.heightMm} مم
+                  </div>
+                  <div className="text-[10px] font-mono text-zinc-400">
+                    {traceResult.metrics.processingTimeMs} ms · Worker
                   </div>
                 </div>
               </div>
             )}
 
-            {/* Footer Action Buttons */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-zinc-800">
+            {/* Footer Actions */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#2A2E35]">
               <button
                 type="button"
                 onClick={handleDownloadSvg}
-                disabled={!result || !result.compoundPathData}
-                className="px-3.5 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 disabled:opacity-40 border border-zinc-700 text-xs font-semibold text-zinc-200 flex items-center gap-2 transition-colors"
+                disabled={!canCommit}
+                className="px-3 py-2 rounded-lg bg-[#1E2126] hover:bg-[#2A2E35] disabled:opacity-40 border border-[#2A2E35] text-xs font-semibold text-zinc-200 flex items-center gap-1.5 cursor-pointer"
               >
-                <Download className="w-4 h-4 text-sky-400" />
-                تنزيل ملف SVG المركب
+                <Download className="w-3.5 h-3.5 text-[#C87D55]" />
+                تنزيل SVG
               </button>
 
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={onClose}
-                  className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-xs text-zinc-400"
+                  className="px-4 py-2 rounded-lg bg-[#16181C] hover:bg-[#1E2126] border border-[#2A2E35] text-xs text-zinc-400 cursor-pointer"
                 >
                   إلغاء
                 </button>
                 <button
                   type="button"
-                  disabled={!result || !result.compoundPathData || isProcessing}
-                  onClick={() => {
-                    if (!result) return;
-                    onCommitToWorkspace({
-                      name: sourceFile
-                        ? sourceFile.name.replace(/\.[^/.]+$/, '')
-                        : `CAM_${result.mode}`,
-                      svgDocument: result.svgDocument,
-                      compoundPathData: result.compoundPathData,
-                      widthMm: result.widthMm,
-                      heightMm: result.heightMm,
-                      mode: result.mode,
-                    });
-                    onClose();
-                  }}
-                  className="px-5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-zinc-950 font-bold text-xs flex items-center gap-2 shadow-lg transition-colors"
+                  disabled={!canCommit}
+                  onClick={handleCommit}
+                  className="px-5 py-2 rounded-lg bg-[#C87D55] hover:bg-[#9E5B37] disabled:opacity-40 text-[#0F1012] font-bold text-xs flex items-center gap-2 transition-colors cursor-pointer"
                 >
                   <Zap className="w-4 h-4" />
-                  إدراج المسار الشعاعي على اللوح (Fabric/Canvas)
+                  إدراج للكانفاس جاهز للقص
                 </button>
               </div>
             </div>

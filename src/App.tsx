@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
 import { CategoriesConfig, ToolDefinition } from './engines/AxisLab_CategoryRegistry_Final_3D';
 import {
   executeAxisLabEngine,
@@ -50,8 +50,26 @@ import {
   ManualAdjustmentSnapshot,
   NfpHoverClearanceMeasurement,
 } from './engines/AxisLab_EvolutionaryNesting';
-import { BatchProcessorPanel } from './components/BatchProcessorPanel';
-import { AutoNestProgressBar } from './components/AutoNestProgressBar';
+import { ErrorBoundary, ModalLoadingFallback } from './components/ErrorBoundary';
+import { PWAInstallButton } from './components/PWAControls';
+import { CrashRecoveryBanner } from './components/BackupAndRecoveryControls';
+import {
+  CrashRecoverySnapshot,
+  clearCrashRecoverySnapshot,
+  detectCrashRecoverySnapshot,
+  markSessionActive,
+  saveCrashRecoverySnapshot,
+} from './engines/AxisLab_BackupRecovery';
+import type { SavedProjectRecord, SheetTemplateRecord } from './engines/AxisLab_ProjectsStore';
+import {
+  MULTI_SHEET_GAP_MM,
+  getSheetCenterXMm,
+} from './engines/AxisLab_SheetConstants';
+import {
+  findFreePlacementPosition,
+  buildFileBatchFingerprint,
+  createImportIdempotencyGuard,
+} from './engines/AxisLab_SmartPlacement';
 import { SelectionInfoPanel } from './components/SelectionInfoPanel';
 import {
   PreflightCanvasOverlay,
@@ -63,24 +81,15 @@ import {
   PreflightIssue,
   runLaserPreflightCheck,
 } from './engines/AxisLab_PreflightEngine';
-import {
-  ToolpathVisualizerHud,
-  ToolpathLaserSimulationCanvasOverlay,
+import type {
   ToolpathLayerFilter,
   ToolpathItemSummary,
 } from './components/ToolpathVisualizerOverlay';
-import { ImageProcessingLabModal } from './components/ImageProcessingLabModal';
-import { BoxIsometric3DModal } from './components/BoxIsometric3DModal';
-import { BoxAssemblyGuideModal } from './components/BoxAssemblyGuideModal';
+import type { StudioInsertPayload } from './components/UniversalImportStudioModal';
 import {
   isSpecializedAssembledBoxTool,
   type WorkspaceSheetItem3D,
-} from './engines/AxisLab_Universal3DBuilder';
-import {
-  UniversalImportStudioModal,
-  StudioInsertPayload,
-} from './components/UniversalImportStudioModal';
-import { ProgramArchivePanel } from './components/ProgramArchivePanel';
+} from './engines/AxisLab_BoxToolConstants';
 import {
   CUSTOM_SAVED_MENU_KEY,
   ProgramArchiveItem,
@@ -99,37 +108,74 @@ import {
   resolveGeometricIntersectionsMathematically,
   WorkspaceGeometricCognitionReport,
 } from './engines/AxisLab_GeometryCognitionEngine';
-import {
-  GeometryCognitionCanvasOverlay,
-  GeometryCognitionHudPanel,
-} from './components/GeometryCognitionOverlay';
-import { ProductionQuoteModal } from './components/ProductionQuoteModal';
-import { CommandPaletteItem, CommandPaletteModal } from './components/CommandPaletteModal';
-import { generateKerfCalibrationCard } from './engines/AxisLab_ProductionQuoteEngine';
+import type { CommandPaletteItem } from './components/CommandPaletteModal';
 import {
   optimizePolylinesForLaser,
-  serializeOptimizedPolylinesToR12Dxf,
   type LaserPathOptimizationStats,
 } from './engines/AxisLab_LaserPathOptimizer';
 import {
   planMultiSheetNesting,
   type MultiSheetNestingPlan,
 } from './engines/AxisLab_MultiSheetEngine';
-import {
-  STANDALONE_INDEX_HTML,
-  STANDALONE_STYLES_CSS,
-  STANDALONE_RENDERER_JS,
-} from './engines/ElectronSourceBundle';
-import {
-  initAuth,
-  googleSignIn,
-  logout,
-  listDriveFiles,
-  saveDesignToDrive,
-  deleteDriveFile,
-  DriveFile,
-} from './services/googleDrive';
-import { User } from 'firebase/auth';
+
+const BatchProcessorPanel = React.lazy(() =>
+  import('./components/BatchProcessorPanel').then((m) => ({ default: m.BatchProcessorPanel }))
+);
+const ImageProcessingLabModal = React.lazy(() =>
+  import('./components/ImageProcessingLabModal').then((m) => ({ default: m.ImageProcessingLabModal }))
+);
+const BoxIsometric3DModal = React.lazy(() =>
+  import('./components/BoxIsometric3DModal').then((m) => ({ default: m.BoxIsometric3DModal }))
+);
+const BoxAssemblyGuideModal = React.lazy(() =>
+  import('./components/BoxAssemblyGuideModal').then((m) => ({ default: m.BoxAssemblyGuideModal }))
+);
+const UniversalImportStudioModal = React.lazy(() =>
+  import('./components/UniversalImportStudioModal').then((m) => ({ default: m.UniversalImportStudioModal }))
+);
+const ProgramArchivePanel = React.lazy(() =>
+  import('./components/ProgramArchivePanel').then((m) => ({ default: m.ProgramArchivePanel }))
+);
+const ProductionQuoteModal = React.lazy(() =>
+  import('./components/ProductionQuoteModal').then((m) => ({ default: m.ProductionQuoteModal }))
+);
+const ShortcutsModal = React.lazy(() =>
+  import('./components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal }))
+);
+const ProjectsAndTemplatesModal = React.lazy(() =>
+  import('./components/ProjectsAndTemplatesModal').then((m) => ({
+    default: m.ProjectsAndTemplatesModal,
+  }))
+);
+const FullBackupModal = React.lazy(() =>
+  import('./components/FullBackupModal').then((m) => ({ default: m.FullBackupModal }))
+);
+const AutoNestProgressBar = React.lazy(() =>
+  import('./components/AutoNestProgressBar').then((m) => ({ default: m.AutoNestProgressBar }))
+);
+const ToolpathVisualizerHud = React.lazy(() =>
+  import('./components/ToolpathVisualizerOverlay').then((m) => ({
+    default: m.ToolpathVisualizerHud,
+  }))
+);
+const ToolpathLaserSimulationCanvasOverlay = React.lazy(() =>
+  import('./components/ToolpathVisualizerOverlay').then((m) => ({
+    default: m.ToolpathLaserSimulationCanvasOverlay,
+  }))
+);
+const GeometryCognitionCanvasOverlay = React.lazy(() =>
+  import('./components/GeometryCognitionOverlay').then((m) => ({
+    default: m.GeometryCognitionCanvasOverlay,
+  }))
+);
+const GeometryCognitionHudPanel = React.lazy(() =>
+  import('./components/GeometryCognitionOverlay').then((m) => ({
+    default: m.GeometryCognitionHudPanel,
+  }))
+);
+const CommandPaletteModal = React.lazy(() =>
+  import('./components/CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal }))
+);
 
 declare global {
   namespace JSX {
@@ -870,20 +916,20 @@ function findNonOverlappingSpawnPosition(
   marginMm: number,
   gapMm: number
 ): { x: number; y: number; placedInsideSheet: boolean; hasCollision: boolean } {
-  const offset = findNonOverlappingSpawnClusterOffset(
-    existingItems,
-    [{ ...newItem, x: 0, y: 0 }],
+  const pxScale = getCanvasPixelsPerMm(sheetWidthMm, sheetHeightMm);
+  const res = findFreePlacementPosition(existingItems, newItem, {
     sheetWidthMm,
     sheetHeightMm,
-    marginMm,
-    gapMm,
-    true
-  );
+    pxPerMm: pxScale,
+    marginMm: Math.max(10, Number(marginMm) || 10),
+    gapMm: Math.max(10, Number(gapMm) || 10),
+    sheetGapMm: MULTI_SHEET_GAP_MM,
+  });
   return {
-    x: offset.dx,
-    y: offset.dy,
-    placedInsideSheet: offset.placedInsideSheet,
-    hasCollision: offset.hasCollision,
+    x: res.x,
+    y: res.y,
+    placedInsideSheet: res.placedInsideSheet,
+    hasCollision: res.hasCollision,
   };
 }
 
@@ -1181,9 +1227,10 @@ function saveWorkspaceStateCompact(state: SavedWorkspaceState): void {
         dxf: '',
       };
     });
-    const compactPayload: SavedWorkspaceState = {
+    const compactPayload: SavedWorkspaceState & { updatedAt: number } = {
       ...state,
       canvasItems: compactItems,
+      updatedAt: Date.now(),
     };
     localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(compactPayload));
   } catch {
@@ -1319,6 +1366,9 @@ export default function App() {
   // Right Sidebar Mode: 'tools' (Registry) | 'archive' (Program Archive) | 'materials' (Material Library) | 'batch' (Batch Processor)
   const [sidebarMode, setSidebarMode] = useState<'tools' | 'archive' | 'materials' | 'batch'>('tools');
   const [programArchiveItems, setProgramArchiveItems] = useState<ProgramArchiveItem[]>([]);
+  const [fullBackupModalOpen, setFullBackupModalOpen] = useState<boolean>(false);
+  const [projectsModalOpen, setProjectsModalOpen] = useState<boolean>(false);
+  const [recoverySnapshot, setRecoverySnapshot] = useState<CrashRecoverySnapshot | null>(null);
   const [importStudioOpen, setImportStudioOpen] = useState<boolean>(false);
   const [importStudioInitialAsset, setImportStudioInitialAsset] =
     useState<UniversalImportedAsset | null>(null);
@@ -1464,8 +1514,10 @@ export default function App() {
   const nestingSettingsMenuRef = useRef<HTMLDivElement | null>(null);
   const liveParamDebounceRef = useRef<number | null>(null);
   const unifiedFileImportInputRef = useRef<HTMLInputElement | null>(null);
+  const fileImportGuardRef = useRef(createImportIdempotencyGuard(800));
+  const insertItemGuardRef = useRef(createImportIdempotencyGuard(800));
   const [dxfAppendLaserParams, setDxfAppendLaserParams] = useState<boolean>(false);
-  const [dxfIncludeSheetGuide, setDxfIncludeSheetGuide] = useState<boolean>(true);
+  const [dxfIncludeSheetGuide, setDxfIncludeSheetGuide] = useState<boolean>(false);
   const [dxfExportSelectedOnly, setDxfExportSelectedOnly] = useState<boolean>(false);
   const [dxfOptimizePaths, setDxfOptimizePaths] = useState<boolean>(true);
   const [dxfFitArcsR12, setDxfFitArcsR12] = useState<boolean>(true);
@@ -1750,7 +1802,7 @@ export default function App() {
   historyFutureRef.current = historyFuture;
 
   const extractFontSampleText = (vals: Record<string, any>): string => {
-    const parts = [vals.text, vals.line1, vals.line2, vals.nameText, vals.subText, vals.numberText]
+    const parts = [vals.text, vals.line1, vals.line2, vals.nameText, vals.subText, vals.numberText, vals.title, vals.subtitle, vals.yearText, vals.label]
       .filter((v) => typeof v === 'string' && v.trim().length > 0)
       .map((v) => String(v).trim());
     return parts.length > 0 ? parts.join(' ') : 'مبروك التخرج Axis Lab 2026';
@@ -1768,6 +1820,9 @@ export default function App() {
     }
     canvasItemsRef.current = next;
     setCanvasItems(next);
+    if (typeof window !== 'undefined') {
+      window.__axislabHasUnsavedChanges = true;
+    }
   };
 
   const handleUndo = (e?: React.MouseEvent) => {
@@ -2289,10 +2344,15 @@ export default function App() {
     setPan({ x: 0, y: 0 });
   };
 
-  // Navigation Tabs: 'workspace' | 'electron-code' | 'drive-cloud'
-  const [activeTab, setActiveTab] = useState<'workspace' | 'electron-code' | 'drive-cloud'>('workspace');
+  // Navigation Tabs: 'workspace' | 'electron-code' (local-only desktop mode)
+  const [activeTab, setActiveTab] = useState<'workspace' | 'electron-code'>('workspace');
   const [selectedCodeFile, setSelectedCodeFile] = useState<'index.html' | 'styles.css' | 'renderer.js'>('index.html');
   const [copiedFile, setCopiedFile] = useState<string | null>(null);
+  const [codeBundle, setCodeBundle] = useState<{
+    indexHtml: string;
+    stylesCss: string;
+    rendererJs: string;
+  } | null>(null);
 
   // Track Canvas Viewport dimensions for pixel-accurate Top & Left Rulers
   useEffect(() => {
@@ -2314,18 +2374,25 @@ export default function App() {
     };
   }, [activeTab, sidebarMode]);
 
-  // Google Drive & Firebase Auth State
-  const [user, setUser] = useState<User | null>(null);
-  const [needsAuth, setNeedsAuth] = useState<boolean>(true);
-  const [driveFiles, setDriveFiles] = useState<DriveFile[]>([]);
-  const [driveLoading, setDriveLoading] = useState<boolean>(false);
-  const [driveStatusMsg, setDriveStatusMsg] = useState<string | null>(null);
-  const [confirmDeleteFile, setConfirmDeleteFile] = useState<DriveFile | null>(null);
-  const [confirmOverwriteModal, setConfirmOverwriteModal] = useState<{
-    format: 'svg' | 'dxf';
-    fileName: string;
-    content: string;
-  } | null>(null);
+  // Lazy-load standalone desktop source bundle only when the code tab is opened
+  useEffect(() => {
+    if (activeTab !== 'electron-code' || codeBundle) return;
+    let cancelled = false;
+    import('./engines/ElectronSourceBundle')
+      .then((mod) => {
+        if (!cancelled) {
+          setCodeBundle({
+            indexHtml: mod.STANDALONE_INDEX_HTML,
+            stylesCss: mod.STANDALONE_STYLES_CSS,
+            rendererJs: mod.STANDALONE_RENDERER_JS,
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, codeBundle]);
 
   const latestWorkspaceStateRef = useRef<SavedWorkspaceState>({
     selectedCategoryKey,
@@ -2351,6 +2418,11 @@ export default function App() {
   const triggerWorkspaceAutoSave = (manual = false) => {
     try {
       saveWorkspaceStateCompact(latestWorkspaceStateRef.current);
+      clearCrashRecoverySnapshot();
+      setRecoverySnapshot(null);
+      if (typeof window !== 'undefined') {
+        window.__axislabHasUnsavedChanges = false;
+      }
       const timeStr = new Date().toLocaleTimeString('ar-EG', {
         hour: '2-digit',
         minute: '2-digit',
@@ -2358,8 +2430,8 @@ export default function App() {
       });
       setAutoSaveToast({
         message: manual
-          ? 'تم حفظ مساحة العمل بنجاح'
-          : 'تم الحفظ التلقائي لمساحة العمل بنجاح',
+          ? 'تم حفظ مساحة العمل محلياً بنجاح'
+          : 'تم الحفظ التلقائي المحلي لمساحة العمل',
         timeStr,
       });
       if (autoSaveToastTimerRef.current !== null) {
@@ -2387,6 +2459,42 @@ export default function App() {
       }
     };
   }, []);
+
+  // Launch-readiness: detect unclean previous session and mark active session for crash recovery
+  useEffect(() => {
+    const detected = detectCrashRecoverySnapshot(
+      latestWorkspaceStateRef.current.canvasItems?.length ?? 0
+    );
+    if (detected) {
+      setRecoverySnapshot(detected);
+    }
+    markSessionActive();
+  }, []);
+
+  // Keep a lightweight debounced crash-recovery snapshot when canvas items change
+  useEffect(() => {
+    if (canvasItems.length === 0) return;
+    const timerId = window.setTimeout(() => {
+      const state = latestWorkspaceStateRef.current;
+      const compactItems = (state.canvasItems || []).map((item) => {
+        const maxSvgLen = isDecomposedPartId(item.id) ? 80000 : 18000;
+        return {
+          ...item,
+          svg: item.svg && item.svg.length < maxSvgLen ? item.svg : '',
+          dxf: '',
+        };
+      });
+      saveCrashRecoverySnapshot(
+        {
+          ...state,
+          canvasItems: compactItems,
+          updatedAt: Date.now(),
+        } as unknown as Record<string, unknown>,
+        compactItems.length
+      );
+    }, 2200);
+    return () => window.clearTimeout(timerId);
+  }, [canvasItems]);
 
   // Prevent any accidental native form submission or broken route on browser page reload
   useEffect(() => {
@@ -2652,20 +2760,7 @@ export default function App() {
     handleApplyMaterialPreset(DEFAULT_MATERIAL_PRESETS[0]);
   };
 
-  // Initialize Firebase Google Auth listener
-  useEffect(() => {
-    const unsubscribe = initAuth(
-      (loggedInUser) => {
-        setUser(loggedInUser);
-        setNeedsAuth(false);
-      },
-      () => {
-        setUser(null);
-        setNeedsAuth(true);
-      }
-    );
-    return () => unsubscribe();
-  }, []);
+  // Local-only mode: no external auth initialization required
 
   // Load persisted Program Archive items (IndexedDB + localStorage fallback) on startup
   useEffect(() => {
@@ -3214,7 +3309,10 @@ export default function App() {
       const sampleText = extractFontSampleText(defaults);
       Promise.allSettled([
         (document as any).fonts.ready,
-        (document as any).fonts.load?.(`${spec.style} ${spec.weight} 48px ${spec.familyCss}`, sampleText),
+        (document as any).fonts.load?.(`normal ${spec.weight} 48px ${spec.familyCss}`, sampleText),
+        spec.style === 'italic'
+          ? (document as any).fonts.load?.(`italic ${spec.weight} 48px ${spec.familyCss}`, sampleText)
+          : Promise.resolve(),
       ]).then(() => {
         const currentItem = canvasItemsRef.current.find((item) => item.id === newItemId);
         if (!currentItem) return;
@@ -3460,7 +3558,22 @@ export default function App() {
   const handleUnifiedFileImport = async (fileList: FileList | File[] | null) => {
     if (!fileList || fileList.length === 0) return;
     const allFiles = Array.from(fileList);
-    handleOpenImportStudio(allFiles);
+    const key = buildFileBatchFingerprint(allFiles);
+    if (!fileImportGuardRef.current.tryAcquire(key)) return;
+    try {
+      // Cancel any queued Live Auto-Update timer so it never fires mid-import
+      if (liveParamDebounceRef.current !== null) {
+        window.clearTimeout(liveParamDebounceRef.current);
+        liveParamDebounceRef.current = null;
+      }
+      if (engineRafRef.current !== null) {
+        window.cancelAnimationFrame(engineRafRef.current);
+        engineRafRef.current = null;
+      }
+      handleOpenImportStudio(allFiles);
+    } finally {
+      fileImportGuardRef.current.release();
+    }
   };
 
   const handleStudioInsertItems = (
@@ -3468,6 +3581,11 @@ export default function App() {
     options: { autoNest?: boolean; replaceCanvasItemId?: string | null }
   ) => {
     if (!payloads || payloads.length === 0) return;
+    const batchKey = `studio|${options.replaceCanvasItemId || 'new'}|${payloads
+      .map((p) => `${p.name}|${Math.round(p.widthMm)}x${Math.round(p.heightMm)}|${p.fileName}`)
+      .join(',')}`;
+    if (!insertItemGuardRef.current.tryAcquire(batchKey)) return;
+    try {
     const liveItems = canvasItemsRef.current;
 
     if (options.replaceCanvasItemId && payloads.length === 1) {
@@ -3615,12 +3733,28 @@ export default function App() {
       showWorkspaceToast(`تم إدراج ${createdItems.length} قطعة إلى لوح العمل.`, 'info');
     }
 
-    const last = createdItems[createdItems.length - 1];
-    setSelectedItemId(last.id);
-    setSelectedItemIds(createdItems.map((it) => it.id));
-    setActiveTab('workspace');
-    window.setTimeout(() => handleZoomToFitSheet(), 40);
+      const last = createdItems[createdItems.length - 1];
+      setSelectedItemId(last.id);
+      setSelectedItemIds(createdItems.map((it) => it.id));
+      setActiveTab('workspace');
+      window.setTimeout(() => handleZoomToFitSheet(), 40);
+    } finally {
+      insertItemGuardRef.current.release();
+    }
   };
+
+  useEffect(() => {
+    return () => {
+      if (liveParamDebounceRef.current !== null) {
+        window.clearTimeout(liveParamDebounceRef.current);
+        liveParamDebounceRef.current = null;
+      }
+      if (engineRafRef.current !== null) {
+        window.cancelAnimationFrame(engineRafRef.current);
+        engineRafRef.current = null;
+      }
+    };
+  }, []);
 
   const buildUniversalAssetFromCanvasItem = (item: CanvasItem): UniversalImportedAsset => {
     const existingPolys = Array.isArray(item.paramValues?.dxfPolylines)
@@ -3865,7 +3999,7 @@ export default function App() {
           window.cancelAnimationFrame(engineRafRef.current);
           engineRafRef.current = null;
         }
-        runEngineWithValues(nextValues, true);
+        runEngineWithValues(nextValues, true, false);
         return nextValues;
       }
 
@@ -3889,11 +4023,11 @@ export default function App() {
 
       liveParamDebounceRef.current = window.setTimeout(() => {
         liveParamDebounceRef.current = null;
-        runEngineWithValues(nextValues, false);
-      }, 16);
+        runEngineWithValues(nextValues, false, false);
+      }, 220);
 
       if (
-        (id === 'font' || id === 'text' || id === 'line1' || id === 'line2' || id === 'nameText' || id === 'subText') &&
+        (id === 'font' || id === 'text' || id === 'line1' || id === 'line2' || id === 'nameText' || id === 'subText' || id === 'title' || id === 'subtitle' || id === 'yearText' || id === 'label') &&
         nextValues.font &&
         typeof document !== 'undefined' &&
         (document as any).fonts?.load
@@ -3907,12 +4041,15 @@ export default function App() {
         if (!alreadyLoaded) {
           const reqId = ++fontLoadReqIdRef.current;
           Promise.allSettled([
-            (document as any).fonts.load(fontStr, sampleText),
+            (document as any).fonts.load(`normal ${spec.weight} 48px ${spec.familyCss}`, sampleText),
+            spec.style === 'italic'
+              ? (document as any).fonts.load(fontStr, sampleText)
+              : Promise.resolve(),
             (document as any).fonts.ready,
           ])
             .then(() => {
               if (fontLoadReqIdRef.current !== reqId) return;
-              runEngineWithValues(nextValues, false);
+              runEngineWithValues(nextValues, false, false);
             })
             .catch(() => {});
         }
@@ -4008,7 +4145,10 @@ export default function App() {
       }
       Promise.allSettled([
         (document as any).fonts.ready,
-        (document as any).fonts.load?.(`${spec.style} ${spec.weight} 48px ${spec.familyCss}`, sampleText),
+        (document as any).fonts.load?.(`normal ${spec.weight} 48px ${spec.familyCss}`, sampleText),
+        spec.style === 'italic'
+          ? (document as any).fonts.load?.(`italic ${spec.weight} 48px ${spec.familyCss}`, sampleText)
+          : Promise.resolve(),
       ]).then(() => {
         if (!paramFingerprint) return;
         const currentItem = canvasItemsRef.current.find((item) => item.id === newId);
@@ -4038,13 +4178,17 @@ export default function App() {
     }
   };
 
-  const runEngineWithValues = (vals: Record<string, any>, pushHistory = true) => {
+  const runEngineWithValues = (vals: Record<string, any>, pushHistory = true, allowCreate = true) => {
     const liveItems = canvasItemsRef.current;
     const liveSelectedId = selectedItemIdRef.current;
     const targetItem =
       liveItems.find((i) => i.id === liveSelectedId) ||
       liveItems.find((i) => !i.locked) ||
       liveItems[0];
+    if (!targetItem && !allowCreate) {
+      // Live Auto-Update must NEVER spawn a ghost item on an empty/cleared canvas
+      return;
+    }
     const resolved = targetItem
       ? resolveToolForKey(targetItem.toolKey, targetItem.categoryKey)
       : resolveToolForKey(selectedToolKey, selectedCategoryKey);
@@ -4103,9 +4247,9 @@ export default function App() {
           dxf: output.dxf,
           widthMm: output.widthMm,
           heightMm: output.heightMm,
-          x: wasDecomposed ? 0 : primaryExisting.x,
-          y: wasDecomposed ? 0 : primaryExisting.y,
-          rotation: wasDecomposed ? 0 : primaryExisting.rotation,
+          x: primaryExisting.x,
+          y: primaryExisting.y,
+          rotation: primaryExisting.rotation,
           scale: 1,
           scaleX: 1,
           scaleY: 1,
@@ -4127,6 +4271,27 @@ export default function App() {
         return nextList;
       }
 
+      if (!allowCreate) {
+        // Strict separation: Live Auto-Update never appends a brand new item
+        return prev;
+      }
+
+      const pos = findNonOverlappingSpawnPosition(
+        prev,
+        {
+          widthMm: output.widthMm,
+          heightMm: output.heightMm,
+          rotation: 0,
+          scale: 1,
+          scaleX: 1,
+          scaleY: 1,
+        },
+        nestingConfig.sheetWidth,
+        nestingConfig.sheetHeight,
+        nestingConfig.sheetMargin ?? 10,
+        nestingConfig.partSpacing ?? 10
+      );
+
       const created: CanvasItem = {
         id: `item-${resolved.toolKey}-${Date.now()}`,
         name: customImageTitle || resolved.tool.name,
@@ -4135,8 +4300,8 @@ export default function App() {
         paramValues: { ...vals },
         svg: output.svg,
         dxf: output.dxf,
-        x: 0,
-        y: 0,
+        x: pos.x,
+        y: pos.y,
         rotation: 0,
         scale: 1,
         scaleX: 1,
@@ -4930,7 +5095,21 @@ export default function App() {
         return `<g id="${item.id}" fill-rule="evenodd" transform="translate(${xMm}, ${yMm}) rotate(${item.rotation}) scale(${sx}, ${sy})${centerShift}">${inner}</g>`;
       })
       .join('\n');
-    return `${matHeader}<svg xmlns="http://www.w3.org/2000/svg" viewBox="${-sheetW / 2} ${-sheetH / 2} ${sheetW} ${sheetH}" width="${sheetW}mm" height="${sheetH}mm" fill-rule="evenodd">\n${groups}\n</svg>`;
+    const sheetPitch = sheetW + 60;
+    let maxSvgX = sheetW / 2;
+    let minSvgX = -sheetW / 2;
+    for (const item of canvasItems) {
+      const cx = (Number(item.x) || 0) / scalePx;
+      if (cx > sheetW / 2 + 1) {
+        const sIdx = Math.max(0, Math.round(cx / sheetPitch));
+        maxSvgX = Math.max(maxSvgX, sIdx * sheetPitch + sheetW / 2);
+      } else if (cx < -sheetW / 2 - 1) {
+        const sIdx = Math.round(cx / sheetPitch);
+        minSvgX = Math.min(minSvgX, sIdx * sheetPitch - sheetW / 2);
+      }
+    }
+    const vbW = maxSvgX - minSvgX;
+    return `${matHeader}<svg xmlns="http://www.w3.org/2000/svg" viewBox="${minSvgX} ${-sheetH / 2} ${vbW} ${sheetH}" width="${vbW}mm" height="${sheetH}mm" fill-rule="evenodd">\n${groups}\n</svg>`;
   };
 
   const resolveItemMaterialPreset = (item?: CanvasItem | null): MaterialPreset | null => {
@@ -4941,12 +5120,13 @@ export default function App() {
     return activePreset || materialPresets[0] || null;
   };
 
-  const buildCombinedMultiLayerDXF = () => {
+  const buildCombinedMultiLayerDXF = (overrideItems?: CanvasItem[]) => {
     const scalePx = getCanvasPixelsPerMm(nestingConfig.sheetWidth, nestingConfig.sheetHeight);
-    const targetItems =
-      dxfExportSelectedOnly && selectedItemIds.length > 0
-        ? canvasItems.filter((i) => selectedItemIds.includes(i.id))
-        : canvasItems;
+    const targetItems = overrideItems
+      ? overrideItems
+      : dxfExportSelectedOnly && selectedItemIds.length > 0
+      ? canvasItems.filter((i) => selectedItemIds.includes(i.id))
+      : canvasItems;
 
     interface DxfRawPolyline {
       layer: string;
@@ -5617,9 +5797,16 @@ export default function App() {
           extractDxfPolylinesFromSvg(outlinedSvg),
           VERTEX_DISTANCE_EPSILON_MM
         );
+        const hasDogboneInSvg =
+          Boolean(item.paramValues?.dogboneEnabled || item.paramValues?.dogboneFillets) ||
+          /(?:^|[\s,])A\s*-?\d+(?:\.\d+)?[\s,]+-?\d+(?:\.\d+)?/i.test(outlinedSvg);
+        const svgHasMoreGeom = svgPolys.length > localPolylines.length;
         if (
-          localPolylines.length === 0 ||
-          (localPolylines.length === 1 && localPolylines[0].points.length <= 4 && svgPolys.length > 1)
+          svgPolys.length > 0 &&
+          (localPolylines.length === 0 ||
+            hasDogboneInSvg ||
+            svgHasMoreGeom ||
+            (localPolylines.length === 1 && localPolylines[0].points.length <= 4 && svgPolys.length > 1))
         ) {
           localPolylines = svgPolys;
         } else {
@@ -5650,9 +5837,9 @@ export default function App() {
       if (dxfOptimizePaths || dxfFitArcsR12 || dxfApplyKerfOffset) {
         const kerfMm = dxfApplyKerfOffset ? Math.max(0, Number(preset?.kerf ?? 0.15)) : 0;
         const opt = optimizePolylinesForLaser(transformedPolylines, {
-          simplifyToleranceMm: dxfOptimizePaths ? 0.08 : 0,
+          simplifyToleranceMm: dxfOptimizePaths ? 0.035 : 0,
           enableArcFitting: dxfFitArcsR12,
-          arcFitToleranceMm: 0.09,
+          arcFitToleranceMm: 0.04,
           kerfCompensationMm: kerfMm,
           weldDuplicateSegments: dxfOptimizePaths,
         });
@@ -5666,16 +5853,12 @@ export default function App() {
         dxfOptAggregate.kerfAppliedCount += opt.stats.kerfAppliedCount;
       }
 
-      const normalizedDxf =
-        dxfOptimizePaths || dxfFitArcsR12 || dxfApplyKerfOffset
-          ? serializeOptimizedPolylinesToR12Dxf(finalPolylinesForDxf)
-          : serializeNormalizedPolylinesToDxf(transformedPolylines);
-
       return {
         id: item.id,
         name: item.name,
-        dxf: normalizedDxf,
+        dxf: '',
         svg: '',
+        preParsedPolylines: finalPolylinesForDxf,
         xMm: Number(((Number(item.x) || 0) / Math.max(0.05, scalePx)).toFixed(2)),
         yMm: Number(((Number(item.y) || 0) / Math.max(0.05, scalePx)).toFixed(2)),
         // Local paths have already been mapped through the 2D affine matrix
@@ -5705,7 +5888,7 @@ export default function App() {
       };
     });
 
-    if (dxfOptAggregate.verticesBefore > 0) {
+    if (!overrideItems && dxfOptAggregate.verticesBefore > 0) {
       dxfOptAggregate.reductionPercent = Number(
         Math.max(
           0,
@@ -5746,81 +5929,44 @@ export default function App() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  // Google Drive Handlers
-  const handleGoogleLogin = async () => {
+  const handleExportLightBurn = async () => {
     try {
-      setDriveLoading(true);
-      const res = await googleSignIn();
-      if (res) {
-        setUser(res.user);
-        setNeedsAuth(false);
-        const files = await listDriveFiles();
-        setDriveFiles(files);
-      }
-    } catch (e: any) {
-      setDriveStatusMsg(`تعذر تسجيل الدخول: ${e.message}`);
-    } finally {
-      setDriveLoading(false);
+      const dxfResult = buildCombinedMultiLayerDXF();
+      const { convertDxfToLightBurnXml } = await import('./engines/AxisLab_LightBurnExporter');
+      const lb = convertDxfToLightBurnXml(dxfResult.dxf, {
+        sheetWidthMm: nestingConfig.sheetWidth,
+        sheetHeightMm: nestingConfig.sheetHeight,
+        includeSheetGuideBorder: dxfIncludeSheetGuide,
+        layerSettings: {
+          cutPowerPct: activePreset?.power ?? 75,
+          cutSpeedMmS: activePreset?.speed ?? 15,
+          cutKerfMm: activePreset?.kerf ?? 0.15,
+          scorePowerPct: activePreset?.scorePower ?? 34,
+          scoreSpeedMmS: activePreset?.scoreSpeed ?? 90,
+          engravePowerPct: activePreset?.engravePower ?? 23,
+          engraveSpeedMmS: activePreset?.engraveSpeed ?? 180,
+        },
+        projectNotes: `Axis Lab Pro — ${activePreset?.name || 'Default'} (${nestingConfig.sheetWidth}×${nestingConfig.sheetHeight}mm)`,
+      });
+      const blob = new Blob([lb.xml], { type: 'application/xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `AxisLab_${selectedToolKey}_${Date.now()}.lbrn2`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showWorkspaceToast(
+        `تم تصدير مشروع LightBurn (.lbrn2) بنجاح (${lb.shapeCount} مسار مع إعدادات السرعة والطاقة).`,
+        'info'
+      );
+    } catch {
+      showWorkspaceToast('تعذّر تصدير ملف LightBurn (.lbrn2).', 'error');
     }
   };
 
-  const refreshDriveFiles = async () => {
-    try {
-      setDriveLoading(true);
-      const files = await listDriveFiles();
-      setDriveFiles(files);
-      setDriveStatusMsg(null);
-    } catch (e: any) {
-      setNeedsAuth(true);
-    } finally {
-      setDriveLoading(false);
-    }
-  };
-
-  const promptSaveToDrive = (format: 'svg' | 'dxf') => {
-    if (needsAuth) {
-      setActiveTab('drive-cloud');
-      return;
-    }
-    const content = format === 'svg' ? buildCombinedSVG() : buildCombinedMultiLayerDXF().dxf;
-    const fileName = `AxisLab_${selectedToolKey}_MultiLayer.${format}`;
-    setConfirmOverwriteModal({ format, fileName, content });
-  };
-
-  const executeConfirmedSaveToDrive = async () => {
-    if (!confirmOverwriteModal) return;
-    const { fileName, content, format } = confirmOverwriteModal;
-    setConfirmOverwriteModal(null);
-    try {
-      setDriveLoading(true);
-      const mime = format === 'svg' ? 'image/svg+xml' : 'application/dxf';
-      await saveDesignToDrive(fileName, content, mime);
-      setDriveStatusMsg(`تم رفع الملف ${fileName} إلى Google Drive بنجاح.`);
-      const files = await listDriveFiles();
-      setDriveFiles(files);
-    } catch (e: any) {
-      setDriveStatusMsg(`خطأ أثناء الحفظ في Google Drive: ${e.message}`);
-    } finally {
-      setDriveLoading(false);
-    }
-  };
-
-  const executeConfirmedDeleteDriveFile = async () => {
-    if (!confirmDeleteFile) return;
-    const target = confirmDeleteFile;
-    setConfirmDeleteFile(null);
-    try {
-      setDriveLoading(true);
-      await deleteDriveFile(target.id);
-      setDriveStatusMsg(`تم حذف الملف ${target.name} من Google Drive.`);
-      const files = await listDriveFiles();
-      setDriveFiles(files);
-    } catch (e: any) {
-      setDriveStatusMsg(`تعذر الحذف: ${e.message}`);
-    } finally {
-      setDriveLoading(false);
-    }
-  };
+  // Local-only desktop mode: external cloud sync handlers removed
 
   const [boxZoomActive, setBoxZoomActive] = useState<boolean>(false);
   const [boxZoomRect, setBoxZoomRect] = useState<{
@@ -6779,13 +6925,14 @@ export default function App() {
   };
 
   const getCodeFileContent = () => {
+    if (!codeBundle) return '// جارٍ تحميل الحزمة...';
     switch (selectedCodeFile) {
       case 'index.html':
-        return STANDALONE_INDEX_HTML;
+        return codeBundle.indexHtml;
       case 'styles.css':
-        return STANDALONE_STYLES_CSS;
+        return codeBundle.stylesCss;
       case 'renderer.js':
-        return STANDALONE_RENDERER_JS;
+        return codeBundle.rendererJs;
     }
   };
 
@@ -7170,6 +7317,12 @@ export default function App() {
       sheetMarginMm: nestingConfig.sheetMargin,
       partSpacingMm: nestingConfig.partSpacing,
       minWallMm: preflightMinWallMm,
+      sheetGapMm: MULTI_SHEET_GAP_MM,
+      activeSheetCount: Math.max(
+        1,
+        nestingMetrics?.sheetsUsedCount ?? 1,
+        multiSheetPlan?.totalSheets ?? 1
+      ),
     });
   }, [
     isDraggingCanvasItem,
@@ -7180,6 +7333,8 @@ export default function App() {
     nestingConfig.partSpacing,
     preflightMinWallMm,
     preflightRecheckTick,
+    nestingMetrics?.sheetsUsedCount,
+    multiSheetPlan?.totalSheets,
   ]);
 
   const handleFocusPreflightIssue = (issue: PreflightIssue) => {
@@ -7197,15 +7352,56 @@ export default function App() {
 
   const handleAutoFixPreflight = () => {
     if (canvasItems.length === 0) return;
-    const { items: fixed, movedCount } = autoSeparateOverlappingItems(canvasItems, {
+    const res = autoSeparateOverlappingItems(canvasItems, {
       sheetWidthMm: nestingConfig.sheetWidth,
       sheetHeightMm: nestingConfig.sheetHeight,
       sheetMarginMm: nestingConfig.sheetMargin,
       partSpacingMm: nestingConfig.partSpacing,
       minWallMm: preflightMinWallMm,
     });
-    if (movedCount > 0) {
-      commitCanvasItems(fixed);
+    if (res.movedCount > 0) {
+      if (res.sheets && res.sheets.length > 1) {
+        const sheetAreaMm2 = Math.max(1, nestingConfig.sheetWidth * nestingConfig.sheetHeight);
+        const itemSheetMap: Record<string, number> = {};
+        const sheetsSummary = res.sheets.map((shItems, idx) => {
+          let areaMm2 = 0;
+          for (const it of shItems) {
+            const sx = Math.abs(Number(it.scaleX ?? it.scale ?? 1));
+            const sy = Math.abs(Number(it.scaleY ?? it.scale ?? 1));
+            areaMm2 += Math.max(1, (Number(it.widthMm) || 50) * sx * (Number(it.heightMm) || 50) * sy);
+            itemSheetMap[it.id] = idx;
+          }
+          const util = Number(Math.min(100, (areaMm2 / sheetAreaMm2) * 100).toFixed(1));
+          return {
+            sheetIndex: idx,
+            labelAr: `لوح ${idx + 1}`,
+            items: shItems,
+            itemCount: shItems.length,
+            utilizationPercent: util,
+            wastePercent: Number(Math.max(0, 100 - util).toFixed(1)),
+            areaUsedCm2: Math.round(areaMm2 / 100),
+          };
+        });
+        const avgUtil = Number(
+          (sheetsSummary.reduce((acc, s) => acc + s.utilizationPercent, 0) / sheetsSummary.length).toFixed(1)
+        );
+        setMultiSheetPlan({
+          sheets: sheetsSummary,
+          totalSheets: sheetsSummary.length,
+          totalItems: canvasItems.length,
+          itemSheetMap,
+          avgUtilizationPercent: avgUtil,
+          oversizedItemIds: [],
+        });
+        setActiveSheetIndex(0);
+        commitCanvasItems(res.sheets[0]);
+        showWorkspaceToast(
+          `تم فك جميع التداخلات وتوزيع القطع على ${res.sheets.length} ألواح بدون تداخل أو خروج عن الحدود.`
+        );
+      } else {
+        commitCanvasItems(res.items);
+        showWorkspaceToast('تم فك التداخلات وضبط جميع القطع داخل حدود اللوح بنجاح.');
+      }
       setPreflightRecheckTick((t) => t + 1);
     }
   };
@@ -7222,7 +7418,8 @@ export default function App() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const handleInsertKerfCalibrationCard = (thicknessMm: number) => {
+  const handleInsertKerfCalibrationCard = async (thicknessMm: number) => {
+    const { generateKerfCalibrationCard } = await import('./engines/AxisLab_ProductionQuoteEngine');
     const card = generateKerfCalibrationCard(thicknessMm);
     const liveItems = canvasItemsRef.current;
     const pos = findNonOverlappingSpawnPosition(
@@ -7272,12 +7469,13 @@ export default function App() {
   const handleSaveProjectFile = () => {
     const payload = {
       app: 'AxisLabPro',
-      version: 2,
+      version: 3,
       savedAt: new Date().toISOString(),
       sheetWidth: nestingConfig.sheetWidth,
       sheetHeight: nestingConfig.sheetHeight,
       nestingConfig,
       activePresetId,
+      materialPresets,
       userGuides,
       zoom,
       pan,
@@ -7289,7 +7487,10 @@ export default function App() {
       JSON.stringify(payload, null, 2),
       'application/json;charset=utf-8'
     );
-    showWorkspaceToast(`تم حفظ المشروع بالكامل (${canvasItems.length} قطعة).`);
+    if (typeof window !== 'undefined') {
+      window.__axislabHasUnsavedChanges = false;
+    }
+    showWorkspaceToast(`تم حفظ المشروع بالكامل محلياً (${canvasItems.length} قطعة).`);
   };
 
   const handleLoadProjectFile = (file: File) => {
@@ -7301,6 +7502,9 @@ export default function App() {
           showWorkspaceToast('ملف المشروع غير صالح أو لا يحتوي على قطع.', 'error');
           return;
         }
+        if (Array.isArray(parsed.materialPresets) && parsed.materialPresets.length > 0) {
+          setMaterialPresets(parsed.materialPresets);
+        }
         commitCanvasItems(parsed.canvasItems);
         if (parsed.nestingConfig && typeof parsed.nestingConfig === 'object') {
           setNestingConfig((prev) => ({ ...prev, ...parsed.nestingConfig }));
@@ -7308,12 +7512,15 @@ export default function App() {
         if (Array.isArray(parsed.userGuides)) {
           setUserGuides(parsed.userGuides);
         }
-        if (parsed.activePresetId && materialPresets.some((m) => m.id === parsed.activePresetId)) {
+        if (parsed.activePresetId) {
           setActivePresetId(parsed.activePresetId);
         }
-        if (typeof parsed.zoom === 'number') setZoom(parsed.zoom);
+        if (typeof parsed.zoom === 'number' && Number.isFinite(parsed.zoom)) setZoom(parsed.zoom);
         if (parsed.pan && typeof parsed.pan.x === 'number' && typeof parsed.pan.y === 'number') {
           setPan(parsed.pan);
+        }
+        if (typeof window !== 'undefined') {
+          window.__axislabHasUnsavedChanges = false;
         }
         showWorkspaceToast(`تم فتح المشروع بنجاح (${parsed.canvasItems.length} قطعة).`);
       } catch {
@@ -7689,49 +7896,8 @@ export default function App() {
     const mergedSheets = multiSheetPlan.sheets.map((s, idx) =>
       idx === savedActive ? { ...s, items: cloneItems(canvasItems) } : s
     );
-    const sheetScalePx = getCanvasPixelsPerMm(nestingConfig.sheetWidth, nestingConfig.sheetHeight);
     mergedSheets.forEach((sheet, idx) => {
-      const inputs: DxfExportItemInput[] = sheet.items.map((item) => {
-        const preset = resolveItemMaterialPreset(item);
-        const layers = resolvePresetLayerConfig(preset);
-        return {
-          id: item.id,
-          name: item.name,
-          dxf: item.dxf || '',
-          svg: item.svg || '',
-          xMm: Number(((Number(item.x) || 0) / Math.max(0.05, sheetScalePx)).toFixed(2)),
-          yMm: Number(((Number(item.y) || 0) / Math.max(0.05, sheetScalePx)).toFixed(2)),
-          rotationDeg: Number(item.rotation) || 0,
-          scale: Number(item.scale) || 1,
-          flipX: Boolean(item.flipX),
-          flipY: Boolean(item.flipY),
-          widthMm: Number(item.widthMm) || 100,
-          heightMm: Number(item.heightMm) || 100,
-          materialPresetId: preset?.id,
-          materialPresetName: preset?.name || 'افتراضي',
-          materialCategory: preset?.category,
-          thickness: preset?.thickness,
-          kerf: preset?.kerf,
-          cutPower: layers.cutPower,
-          cutSpeed: layers.cutSpeed,
-          engravePower: layers.engravePower,
-          engraveSpeed: layers.engraveSpeed,
-          scorePower: layers.scorePower,
-          scoreSpeed: layers.scoreSpeed,
-          layerMap: {
-            CUT: layers.cutLayerName,
-            ENGRAVE: layers.engraveLayerName,
-            SCORE: layers.scoreLayerName,
-            GUIDE: layers.guideLayerName,
-          },
-        };
-      });
-      const built = buildMultiLayerCanvasDXF(inputs, {
-        sheetWidthMm: nestingConfig.sheetWidth,
-        sheetHeightMm: nestingConfig.sheetHeight,
-        includeSheetGuideBorder: dxfIncludeSheetGuide,
-        appendLaserParamsToLayer: dxfAppendLaserParams,
-      });
+      const built = buildCombinedMultiLayerDXF(sheet.items);
       const blob = new Blob([built.dxf], { type: 'application/dxf;charset=utf-8' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -8077,19 +8243,44 @@ export default function App() {
 
           <span className="w-px h-5 bg-[#212C3D]" aria-hidden="true" />
 
-          {/* Silent Background Cloud Auto-Save Icon Button */}
+          {/* Local Auto-Save Icon Button */}
           <button
             type="button"
             onClick={(e) => {
               e.preventDefault();
               triggerWorkspaceAutoSave(true);
             }}
-            title="حفظ تلقائي صامت في الخلفية كل 5 دقائق (اضغط للحفظ الفوري)"
-            aria-label="حفظ تلقائي صامت"
+            title="حفظ محلي تلقائي كل 5 دقائق (اضغط للحفظ الفوري)"
+            aria-label="حفظ محلي فوري"
             className="btn-secondary w-7 h-7 rounded flex items-center justify-center text-[11px] cursor-pointer"
           >
-            <i className="fa-solid fa-cloud-arrow-up text-[#D98A54]"></i>
+            <i className="fa-solid fa-floppy-disk text-[#D98A54]"></i>
           </button>
+
+          {/* Multi-Project Switcher & Saved Sheet Templates */}
+          <button
+            type="button"
+            onClick={() => setProjectsModalOpen(true)}
+            title="المشاريع المحفوظة وقوالب الألواح القياسية"
+            aria-label="المشاريع وقوالب الألواح"
+            className="btn-secondary w-7 h-7 rounded flex items-center justify-center text-[11px] cursor-pointer"
+          >
+            <i className="fa-solid fa-folder-open text-[#D98A54]"></i>
+          </button>
+
+          {/* Full Local Backup / Restore Trigger */}
+          <button
+            type="button"
+            onClick={() => setFullBackupModalOpen(true)}
+            title="تصدير أو استيراد نسخة احتياطية شاملة لكل المشاريع والإعدادات"
+            aria-label="النسخ الاحتياطي الشامل"
+            className="btn-secondary w-7 h-7 rounded flex items-center justify-center text-[11px] cursor-pointer"
+          >
+            <i className="fa-solid fa-box-archive text-[#9BA8BC] hover:text-[#F1F5F9]"></i>
+          </button>
+
+          {/* Desktop / iOS PWA Install Button (auto-hides when installed) */}
+          <PWAInstallButton />
 
           {/* Compact CAD Zoom, Fit, History & Vector Hairline Cluster */}
           <div className="flex items-center bg-[#0A0E15] rounded border border-[#212C3D] p-0.5 shrink-0 relative">
@@ -9441,6 +9632,17 @@ export default function App() {
                   <i className="fa-solid fa-download ml-1"></i>
                   <span>تنزيل ملف DXF R12 محسّن</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleExportLightBurn();
+                    setDxfConfigOpen(false);
+                  }}
+                  className="w-full py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/50 text-amber-200 font-bold text-[11px] cursor-pointer transition-colors"
+                >
+                  <i className="fa-solid fa-fire-flame-curved ml-1"></i>
+                  <span>تنزيل مشروع LightBurn (.lbrn2) بطاقات الطبقات</span>
+                </button>
                 {multiSheetPlan && multiSheetPlan.totalSheets > 1 && (
                   <button
                     type="button"
@@ -9815,35 +10017,41 @@ export default function App() {
             )}
 
             {sidebarMode === 'archive' && (
-              <ProgramArchivePanel
-                items={programArchiveItems}
-                hasSelectedCanvasItem={Boolean(activeCanvasItem)}
-                onOpenImportStudio={() => handleOpenImportStudio(null)}
-                onSaveSelectedCanvasItem={handleSaveSelectedCanvasItemToArchive}
-                onInsertArchiveItem={handleInsertArchiveItem}
-                onEditArchiveItem={handleEditArchiveItemInStudio}
-                onTogglePinToMenu={handleToggleArchivePinToMenu}
-                onChangeMenuCategory={handleChangeArchiveMenuCategory}
-                onDeleteArchiveItem={handleDeleteArchiveItem}
-                onImportArchiveBackup={handleImportArchiveBackup}
-                onPreviewArchiveItem3D={(archiveItem) => {
-                  setPreview3DOverrideItem({
-                    id: archiveItem.id,
-                    name: archiveItem.name,
-                    svg: archiveItem.svg,
-                    x: 0,
-                    y: 0,
-                    widthMm: archiveItem.widthMm || 120,
-                    heightMm: archiveItem.heightMm || 120,
-                    rotation: 0,
-                    scaleX: 1,
-                    scaleY: 1,
-                    thicknessMm: activePreset?.thickness || 3,
-                    toolKey: archiveItem.format || 'ArchiveItem',
-                  });
-                  setBox3DPreviewOpen(true);
-                }}
-              />
+              <Suspense
+                fallback={
+                  <div className="p-4 text-xs text-[#9BA8BC] text-center">جارٍ تحميل الأرشيف...</div>
+                }
+              >
+                <ProgramArchivePanel
+                  items={programArchiveItems}
+                  hasSelectedCanvasItem={Boolean(activeCanvasItem)}
+                  onOpenImportStudio={() => handleOpenImportStudio(null)}
+                  onSaveSelectedCanvasItem={handleSaveSelectedCanvasItemToArchive}
+                  onInsertArchiveItem={handleInsertArchiveItem}
+                  onEditArchiveItem={handleEditArchiveItemInStudio}
+                  onTogglePinToMenu={handleToggleArchivePinToMenu}
+                  onChangeMenuCategory={handleChangeArchiveMenuCategory}
+                  onDeleteArchiveItem={handleDeleteArchiveItem}
+                  onImportArchiveBackup={handleImportArchiveBackup}
+                  onPreviewArchiveItem3D={(archiveItem) => {
+                    setPreview3DOverrideItem({
+                      id: archiveItem.id,
+                      name: archiveItem.name,
+                      svg: archiveItem.svg,
+                      x: 0,
+                      y: 0,
+                      widthMm: archiveItem.widthMm || 120,
+                      heightMm: archiveItem.heightMm || 120,
+                      rotation: 0,
+                      scaleX: 1,
+                      scaleY: 1,
+                      thicknessMm: activePreset?.thickness || 3,
+                      toolKey: archiveItem.format || 'ArchiveItem',
+                    });
+                    setBox3DPreviewOpen(true);
+                  }}
+                />
+              </Suspense>
             )}
 
             {sidebarMode === 'materials' && (
@@ -9858,27 +10066,33 @@ export default function App() {
             )}
 
             {sidebarMode === 'batch' && (
-              <BatchProcessorPanel
-                materialPresets={materialPresets}
-                activePresetId={activePresetId}
-                onSelectPresetId={(id) => {
-                  const found = materialPresets.find((p) => p.id === id);
-                  if (found) handleApplyMaterialPreset(found);
-                }}
-                canvasItems={canvasItems}
-                selectedItemIds={selectedItemIds}
-                currentToolKey={selectedToolKey}
-                currentParamValues={paramValues}
-                fastPackHeuristic={Boolean(nestingConfig.fastPackHeuristic)}
-                onToggleFastPackHeuristic={(enabled) =>
-                  setNestingConfig((prev) => ({
-                    ...prev,
-                    fastPackHeuristic: enabled,
-                    fastNesting: enabled,
-                  }))
+              <Suspense
+                fallback={
+                  <div className="p-4 text-xs text-[#9BA8BC] text-center">جارٍ تحميل المعالج الدفعي...</div>
                 }
-                onCommitBatchToCanvas={handleCommitBatchToCanvas}
-              />
+              >
+                <BatchProcessorPanel
+                  materialPresets={materialPresets}
+                  activePresetId={activePresetId}
+                  onSelectPresetId={(id) => {
+                    const found = materialPresets.find((p) => p.id === id);
+                    if (found) handleApplyMaterialPreset(found);
+                  }}
+                  canvasItems={canvasItems}
+                  selectedItemIds={selectedItemIds}
+                  currentToolKey={selectedToolKey}
+                  currentParamValues={paramValues}
+                  fastPackHeuristic={Boolean(nestingConfig.fastPackHeuristic)}
+                  onToggleFastPackHeuristic={(enabled) =>
+                    setNestingConfig((prev) => ({
+                      ...prev,
+                      fastPackHeuristic: enabled,
+                      fastNesting: enabled,
+                    }))
+                  }
+                  onCommitBatchToCanvas={handleCommitBatchToCanvas}
+                />
+              </Suspense>
             )}
           </aside>
 
@@ -9886,6 +10100,8 @@ export default function App() {
           <main className="flex flex-col bg-[#0A0F17] overflow-hidden relative">
 
             {/* Auto-Nesting Calculation Progress Bar & Expanded Debugging Metrics Overlay */}
+            {(isNestingInProgress || Boolean(nestingMetrics)) && (
+            <Suspense fallback={null}>
             <AutoNestProgressBar
               visible={isNestingInProgress}
               progress={nestingProgress}
@@ -9938,7 +10154,10 @@ export default function App() {
               onRevertToAutoNest={handleRevertToAutoNest}
               onClearManualLessons={handleClearManualLessons}
               onRunMultiSheetSplit={handleRunMultiSheetSplit}
-              multiSheetTotalSheets={multiSheetPlan?.totalSheets ?? 0}
+              multiSheetTotalSheets={Math.max(
+                multiSheetPlan?.totalSheets ?? 0,
+                nestingMetrics?.sheetsUsedCount ?? 0
+              )}
               activeSheetIndex={activeSheetIndex}
               multiSheetSummaries={
                 multiSheetPlan?.sheets.map((s) => ({
@@ -9965,6 +10184,8 @@ export default function App() {
                 URL.revokeObjectURL(url);
               }}
             />
+            </Suspense>
+            )}
 
             {/* Interactive Canvas Surface with Engineering Grid, Visual Rulers & Material Sheet Boundary */}
             <div
@@ -10586,63 +10807,123 @@ export default function App() {
                     : 'transition-transform duration-75'
                 }`}
               >
-                {/* Material Sheet Boundary Frame (1200x800mm Calibrated Workboard & Inner Safety Margin — 1px Screen-Space) */}
+                {/* Material Sheet Boundary Frames (Sheet 1..N, 1200x800mm + 100mm horizontal gap, excluded from DXF/LightBurn export) */}
                 {showSheetOverlay && (() => {
                   const invStagePx = 1 / Math.max(0.05, zoom);
                   const marginPx = nestingConfig.sheetMargin * pxPerMm;
-                  return (
-                    <div
-                      style={{
-                        width: `${sheetWidthPx}px`,
-                        height: `${sheetHeightPx}px`,
-                      }}
-                      className="cad-sheet-surface absolute pointer-events-none flex flex-col justify-between p-2"
-                    >
-                      <svg
-                        className="pointer-events-none absolute inset-0 w-full h-full overflow-visible"
-                        aria-hidden="true"
-                      >
-                        <rect
-                          x={0}
-                          y={0}
-                          width="100%"
-                          height="100%"
-                          fill="none"
-                          stroke="rgba(224, 145, 98, 0.85)"
-                          strokeWidth={invStagePx}
-                        />
-                        {nestingConfig.sheetMargin > 0 && (
-                          <rect
-                            x={marginPx}
-                            y={marginPx}
-                            width={Math.max(0, sheetWidthPx - marginPx * 2)}
-                            height={Math.max(0, sheetHeightPx - marginPx * 2)}
-                            fill="none"
-                            stroke="rgba(224, 145, 98, 0.45)"
-                            strokeWidth={invStagePx}
-                            strokeDasharray={`${5 * invStagePx} ${3.5 * invStagePx}`}
-                          />
-                        )}
-                      </svg>
-                      <div className="cad-elevated-overlay flex items-center justify-between text-[10px] font-mono text-[#F1F5F9] bg-[#0F141D]/96 px-2.5 py-0.5 rounded border border-[#3B465A] w-fit gap-2 z-10">
-                      <span className="text-[#F3A87A] font-bold">
-                        لوح الخامة: {nestingConfig.sheetWidth}×{nestingConfig.sheetHeight} مم
-                      </span>
-                      <span className="text-[#A3AEBF]">
-                        هامش: {nestingConfig.sheetMargin} مم
-                      </span>
-                      {!nestingMetrics && memoizedGhostNestingPreview && (
-                        <span className="text-[#8B9BB2] font-bold flex items-center gap-1">
-                          <i className="fa-solid fa-ghost text-[#D98A54] text-[9px]"></i>
-                          <span>
-                            معاينة: {memoizedGhostNestingPreview.metrics.compactEfficiencyPercent}%
-                          </span>
-                        </span>
-                      )}
-                    </div>
-                    </div>
+                  const visibleSheetCount = Math.max(
+                    1,
+                    nestingMetrics?.sheetsUsedCount ?? 1,
+                    multiSheetPlan?.totalSheets ?? 1
                   );
+                  return Array.from({ length: visibleSheetCount }, (_, sheetIdx) => {
+                    const offsetPx =
+                      getSheetCenterXMm(sheetIdx, nestingConfig.sheetWidth, MULTI_SHEET_GAP_MM) *
+                      pxPerMm;
+                    const isPrimarySheet = sheetIdx === 0;
+                    return (
+                      <div
+                        key={`sheet-frame-${sheetIdx}`}
+                        data-sheet-index={sheetIdx}
+                        data-exclude-from-export="true"
+                        style={{
+                          width: `${sheetWidthPx}px`,
+                          height: `${sheetHeightPx}px`,
+                          transform: offsetPx !== 0 ? `translateX(${offsetPx}px)` : undefined,
+                        }}
+                        className="cad-sheet-surface absolute pointer-events-none flex flex-col justify-between p-2"
+                      >
+                        <svg
+                          className="pointer-events-none absolute inset-0 w-full h-full overflow-visible"
+                          aria-hidden="true"
+                          data-exclude-from-export="true"
+                        >
+                          <rect
+                            x={0}
+                            y={0}
+                            width="100%"
+                            height="100%"
+                            fill="none"
+                            stroke={isPrimarySheet ? 'rgba(224, 145, 98, 0.85)' : '#C87D55'}
+                            strokeWidth={isPrimarySheet ? invStagePx : 1.5 * invStagePx}
+                            strokeDasharray={
+                              isPrimarySheet ? undefined : `${8 * invStagePx} ${5 * invStagePx}`
+                            }
+                          />
+                          {nestingConfig.sheetMargin > 0 && (
+                            <rect
+                              x={marginPx}
+                              y={marginPx}
+                              width={Math.max(0, sheetWidthPx - marginPx * 2)}
+                              height={Math.max(0, sheetHeightPx - marginPx * 2)}
+                              fill="none"
+                              stroke="rgba(200, 125, 85, 0.45)"
+                              strokeWidth={invStagePx}
+                              strokeDasharray={`${5 * invStagePx} ${3.5 * invStagePx}`}
+                            />
+                          )}
+                        </svg>
+                        <div
+                          style={{
+                            transform: `scale(${invStagePx})`,
+                            transformOrigin: 'bottom right',
+                            bottom: `calc(100% + ${Math.round(8 * invStagePx)}px)`,
+                            right: 0,
+                          }}
+                          className="cad-elevated-overlay absolute flex items-center justify-between text-[10px] font-mono text-[#F1F5F9] bg-[#0F141D]/96 px-2.5 py-0.5 rounded border border-[#3B465A] w-fit gap-2 z-10 whitespace-nowrap"
+                        >
+                          <span className="text-[#F3A87A] font-bold">
+                            {visibleSheetCount > 1 ? `لوح ${sheetIdx + 1} · ` : 'لوح الخامة: '}
+                            {nestingConfig.sheetWidth}×{nestingConfig.sheetHeight} مم
+                          </span>
+                          <span className="text-[#A3AEBF]">
+                            هامش: {nestingConfig.sheetMargin} مم
+                          </span>
+                          {isPrimarySheet && !nestingMetrics && memoizedGhostNestingPreview && (
+                            <span className="text-[#8B9BB2] font-bold flex items-center gap-1">
+                              <i className="fa-solid fa-ghost text-[#D98A54] text-[9px]"></i>
+                              <span>
+                                معاينة: {memoizedGhostNestingPreview.metrics.compactEfficiencyPercent}%
+                              </span>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  });
                 })()}
+
+                {canvasItems.length === 0 && (
+                  <div
+                    dir="rtl"
+                    className="absolute z-20 pointer-events-auto max-w-sm w-[90%] bg-[#0E131B]/95 border border-[#212C3D] rounded-xl p-5 text-center space-y-3"
+                  >
+                    <div className="space-y-1">
+                      <h2 className="text-sm font-bold text-[#F1F5F9] font-display">
+                        مساحة العمل جاهزة للتصميم
+                      </h2>
+                      <p className="text-xs text-[#9BA8BC] leading-relaxed">
+                        ابدأ بإضافة قطعة من الأداة النشطة أو استورد ملفات DXF وSVG مباشرة إلى اللوح.
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => handleExecuteGenerate()}
+                        className="btn-primary px-4 py-2 rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        توليد قطعة جديدة
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenImportStudio(null)}
+                        className="btn-secondary px-3.5 py-2 rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap"
+                      >
+                        استيراد ملف
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {/* User-Created Dynamic Ruler Guide Lines & Axes (Draggable & Deletable) */}
                 {showAxes &&
@@ -10822,6 +11103,8 @@ export default function App() {
                   })()}
 
                 {/* Animated CNC Laser Head Simulation, Plasma Beam Flicker & G00 Travel Path Overlay */}
+                {toolpathModeEnabled && (
+                <Suspense fallback={null}>
                 <ToolpathLaserSimulationCanvasOverlay
                   enabled={toolpathModeEnabled}
                   isSimPlaying={isToolpathSimPlaying}
@@ -10834,6 +11117,8 @@ export default function App() {
                   sheetHeightPx={sheetHeightPx}
                   pxPerMm={pxPerMm}
                 />
+                </Suspense>
+                )}
 
                 {/* No-Fit Polygon (NFP) Visual Debugger & Overlap Path Highlighter for Selected Items */}
                 {showNfpPaths && memoizedNfpDebugItems.length > 0 && (() => {
@@ -11203,6 +11488,7 @@ export default function App() {
 
                 {/* Mathematical Geometry, Box Topology & Parametric Intersection World-Space SVG Overlay */}
                 {showGeometryCognition && memoizedGeometryCognitionReport && (
+                  <Suspense fallback={null}>
                   <GeometryCognitionCanvasOverlay
                     report={memoizedGeometryCognitionReport}
                     zoom={zoom}
@@ -11214,6 +11500,7 @@ export default function App() {
                     showBoxMatingGraph={showBoxMatingGraph}
                     showConvexHulls={showConvexHulls}
                   />
+                  </Suspense>
                 )}
 
                 {canvasItems.map((item, itemIdx) => {
@@ -11600,6 +11887,8 @@ export default function App() {
               </div>
 
               {/* Laser Toolpath Visualization HUD & Layer Legend Overlay */}
+              {toolpathModeEnabled && (
+              <Suspense fallback={null}>
               <ToolpathVisualizerHud
                 enabled={toolpathModeEnabled}
                 layerFilter={toolpathLayerFilter}
@@ -11624,6 +11913,8 @@ export default function App() {
                   setIsToolpathSimPlaying(true);
                 }}
               />
+              </Suspense>
+              )}
 
               {/* Multi-Item Selection Info Panel at the Bottom of the Canvas */}
               {multiSelectionInfo && (
@@ -11938,6 +12229,8 @@ export default function App() {
               )}
 
               {/* Mathematical Geometry, 3D Box Topology & Intersection Study HUD Panel */}
+              {showGeometryCognition && (
+              <Suspense fallback={null}>
               <GeometryCognitionHudPanel
                 visible={showGeometryCognition}
                 report={memoizedGeometryCognitionReport}
@@ -11969,6 +12262,8 @@ export default function App() {
                 onRunMultiSheetSplit={handleRunMultiSheetSplit}
                 onClose={() => setShowGeometryCognition(false)}
               />
+              </Suspense>
+              )}
 
             </div>
 
@@ -12129,622 +12424,159 @@ export default function App() {
         </div>
       )}
 
-      {/* Tab 3: Google Drive Integration for Engine Files & Laser Designs */}
-      {activeTab === 'drive-cloud' && (
-        <div className="flex-1 overflow-y-auto p-6 bg-[#121212]">
-          <div className="max-w-5xl mx-auto space-y-6">
-            <div className="bg-[#1e293b] border border-slate-700 rounded-xl p-6 flex items-center justify-between gap-6">
-              <div className="space-y-1">
-                <h1 className="text-lg font-bold text-white font-display">
-                  مزامنة محركات وتصاميم Axis Lab Pro مع Google Drive
-                </h1>
-                <p className="text-xs text-slate-300">
-                  استعراض ملفات المحركات الهندسية (.js) وحفظ مخرجات القص (SVG / DXF) مباشرة في حسابك على Google Drive.
-                </p>
-              </div>
+      {/* Local-only mode: Google Drive sync tab and dialogs removed */}
 
-              {needsAuth ? (
-                <button type="button" onClick={handleGoogleLogin} className="gsi-material-button shrink-0">
-                  <div className="gsi-material-button-state"></div>
-                  <div className="gsi-material-button-content-wrapper">
-                    <div className="gsi-material-button-icon">
-                      <svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" style={{ display: 'block' }}>
-                        <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"></path>
-                        <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"></path>
-                        <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"></path>
-                        <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"></path>
-                        <path fill="none" d="M0 0h48v48H0z"></path>
-                      </svg>
-                    </div>
-                    <span className="gsi-material-button-contents">Sign in with Google</span>
-                  </div>
-                </button>
-              ) : (
-                <div className="flex items-center gap-3">
-                  <span className="text-xs text-amber-300 font-mono">{user?.email}</span>
-                  <button
-                    type="button"
-                    onClick={() => promptSaveToDrive('svg')}
-                    className="px-3.5 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold rounded-lg cursor-pointer"
-                  >
-                    حفظ التصميم الحالي (SVG)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={refreshDriveFiles}
-                    className="px-3 py-2 bg-[#0f172a] hover:bg-slate-800 text-slate-200 text-xs rounded-lg border border-slate-700 cursor-pointer"
-                  >
-                    تحديث القائمة
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await logout();
-                      setNeedsAuth(true);
-                      setDriveFiles([]);
-                    }}
-                    className="px-3 py-2 bg-[#0f172a] hover:bg-slate-800 text-slate-400 text-xs rounded-lg border border-slate-700 cursor-pointer"
-                  >
-                    تسجيل الخروج
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {driveStatusMsg && (
-              <div className="p-4 rounded-lg bg-[#1e293b] border border-emerald-500/40 text-xs text-emerald-300 flex items-center justify-between">
-                <span>{driveStatusMsg}</span>
-                <button
-                  type="button"
-                  onClick={() => setDriveStatusMsg(null)}
-                  className="text-slate-400 hover:text-white cursor-pointer"
-                >
-                  إغلاق
-                </button>
-              </div>
-            )}
-
-            {/* Files Table */}
-            <div className="bg-[#1e293b] border border-slate-700 rounded-xl overflow-hidden">
-              <div className="p-4 border-b border-slate-700 flex items-center justify-between">
-                <span className="text-xs font-bold text-slate-200">ملفات المحركات والتصاميم في Google Drive</span>
-                <span className="text-xs font-mono tabular-nums text-amber-400">{driveFiles.length} ملف</span>
-              </div>
-
-              {driveLoading ? (
-                <div className="p-8 text-center text-xs text-slate-400">جاري الاتصال بـ Google Drive...</div>
-              ) : needsAuth ? (
-                <div className="p-8 text-center text-xs text-slate-400">
-                  يرجى تسجيل الدخول باستخدام زر Sign in with Google أعلاه لعرض وحفظ ملفاتك.
-                </div>
-              ) : driveFiles.length === 0 ? (
-                <div className="p-8 text-center space-y-3">
-                  <p className="text-xs text-slate-400">لا توجد ملفات مطابقة حالياً أو لم تقم برفع تصميم بعد.</p>
-                  <button
-                    type="button"
-                    onClick={() => promptSaveToDrive('svg')}
-                    className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold rounded-lg cursor-pointer"
-                  >
-                    رفع أول تصميم SVG الآن
-                  </button>
-                </div>
-              ) : (
-                <table className="w-full text-right text-xs">
-                  <thead className="bg-[#0f172a] text-slate-400 border-b border-slate-700">
-                    <tr>
-                      <th className="py-3 px-4 font-medium">اسم الملف</th>
-                      <th className="py-3 px-4 font-medium">النوع</th>
-                      <th className="py-3 px-4 font-medium">آخر تعديل</th>
-                      <th className="py-3 px-4 font-medium text-left">إجراءات</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-700/60">
-                    {driveFiles.map((f) => (
-                      <tr key={f.id} className="hover:bg-slate-800/50 transition-colors">
-                        <td className="py-3 px-4 font-mono text-slate-200">{f.name}</td>
-                        <td className="py-3 px-4 text-slate-400">{f.mimeType}</td>
-                        <td className="py-3 px-4 font-mono tabular-nums text-slate-400">
-                          {f.modifiedTime ? new Date(f.modifiedTime).toLocaleDateString('ar-EG') : '—'}
-                        </td>
-                        <td className="py-3 px-4 text-left">
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteFile(f)}
-                            className="text-red-400 hover:text-red-300 text-xs cursor-pointer"
-                          >
-                            حذف
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Mandatory User Confirmation Dialog for Saving/Creating File on Google Drive */}
-      {confirmOverwriteModal && (
-        <div className="fixed inset-0 bg-black/75 flex items-center justify-center p-4 z-50">
-          <div className="bg-[#1e293b] border border-slate-700 rounded-xl max-w-md w-full p-6 space-y-4">
-            <h3 className="text-sm font-bold text-white">تأكيد حفظ الملف في Google Drive</h3>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              هل أنت متأكد من رغبتك في إنشاء وحفظ الملف{' '}
-              <span className="font-mono text-amber-400">{confirmOverwriteModal.fileName}</span> داخل حسابك في Google Drive؟
-            </p>
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setConfirmOverwriteModal(null)}
-                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-lg cursor-pointer"
-              >
-                إلغاء
-              </button>
-              <button
-                type="button"
-                onClick={executeConfirmedSaveToDrive}
-                className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold rounded-lg cursor-pointer"
-              >
-                تأكيد الحفظ
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Mandatory User Confirmation Dialog for Deleting File from Google Drive */}
-      {confirmDeleteFile && (
-        <div className="fixed inset-0 bg-black/75 flex items-center justify-center p-4 z-50">
-          <div className="bg-[#1e293b] border border-slate-700 rounded-xl max-w-md w-full p-6 space-y-4">
-            <h3 className="text-sm font-bold text-white">تأكيد حذف الملف من Google Drive</h3>
-            <p className="text-xs text-slate-300 leading-relaxed">
-              هل أنت متأكد من حذف الملف <span className="font-mono text-red-400">{confirmDeleteFile.name}</span> نهائياً من Google Drive؟ لا يمكن التراجع عن هذا الإجراء.
-            </p>
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  setConfirmDeleteFile(null);
-                }}
-                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs rounded-lg cursor-pointer"
-              >
-                إلغاء
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  executeConfirmedDeleteDriveFile();
-                }}
-                className="px-4 py-2 bg-red-600 hover:bg-red-500 text-white text-xs font-semibold rounded-lg cursor-pointer"
-              >
-                تأكيد الحذف
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Keyboard Shortcut Management System Modal */}
+      {/* Keyboard Shortcut Management System Modal (Lazy-loaded chunk) */}
       {shortcutsModalOpen && (
-        <div
-          className="fixed inset-0 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4 z-50 select-none"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) {
+        <Suspense fallback={<ModalLoadingFallback label="جارٍ تحميل إدارة الاختصارات..." />}>
+          <ShortcutsModal
+            open={shortcutsModalOpen}
+            shortcutDefinitions={SHORTCUT_DEFINITIONS}
+            shortcutBindings={shortcutBindings}
+            defaultBindings={DEFAULT_SHORTCUT_BINDINGS}
+            shortcutSearchQuery={shortcutSearchQuery}
+            setShortcutSearchQuery={setShortcutSearchQuery}
+            recordingShortcutId={recordingShortcutId}
+            setRecordingShortcutId={(id) => setRecordingShortcutId(id as ShortcutActionId | null)}
+            shortcutConflictNotice={shortcutConflictNotice}
+            setShortcutConflictNotice={setShortcutConflictNotice}
+            formatShortcutBadge={(binding) => formatShortcutBadge(binding as ShortcutBinding)}
+            onResetAll={handleResetAllShortcuts}
+            onResetSingle={(id) => handleResetSingleShortcut(id as ShortcutActionId)}
+            onExecuteAction={(id) => {
               setShortcutsModalOpen(false);
               setRecordingShortcutId(null);
-            }
-          }}
-        >
-          <div className="bg-[#162032] border border-emerald-500/40 rounded-2xl max-w-3xl w-full max-h-[86vh] flex flex-col shadow-2xl overflow-hidden">
-            {/* Modal Header */}
-            <div className="p-4 bg-[#0f172a] border-b border-slate-800 flex items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-amber-400/50 flex items-center justify-center text-amber-400 text-base">
-                  <i className="fa-regular fa-keyboard"></i>
-                </div>
-                <div>
-                  <h2 className="text-sm font-extrabold text-white font-display">
-                    نظام إدارة وتخصيص اختصارات لوحة المفاتيح (Keyboard Shortcuts Manager)
-                  </h2>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
-                    خصّص مفاتيح الاختصار السريعة للإجراءات الأساسية مثل استيراد DXF، تشغيل التعشيش الآلي، وفتح مكتبة الخامات
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  setShortcutsModalOpen(false);
-                  setRecordingShortcutId(null);
-                }}
-                className="w-8 h-8 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
-                title="إغلاق (Esc)"
-              >
-                <i className="fa-solid fa-xmark"></i>
-              </button>
-            </div>
-
-            {/* Search & Quick Filter Bar */}
-            <div className="px-4 py-3 bg-[#131c2b] border-b border-slate-800/90 flex flex-wrap items-center justify-between gap-3">
-              <div className="relative flex-1 min-w-[220px]">
-                <i className="fa-solid fa-magnifying-glass text-slate-400 text-xs absolute right-3 top-1/2 -translate-y-1/2"></i>
-                <input
-                  type="text"
-                  value={shortcutSearchQuery}
-                  onChange={(e) => setShortcutSearchQuery(e.target.value)}
-                  placeholder="ابحث عن إجراء (مثال: استيراد DXF، تعشيش، مكتبة الخامات...)"
-                  className="w-full bg-[#0b111a] border border-slate-700/80 focus:border-emerald-400 rounded-lg pr-8 pl-3 py-1.5 text-xs text-slate-100 focus:outline-none"
-                />
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    handleResetAllShortcuts();
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <i className="fa-solid fa-rotate-left text-[11px]"></i>
-                  <span>استعادة الافتراضي للكل</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Conflict or Status Notification Banner */}
-            {shortcutConflictNotice && (
-              <div className="mx-4 mt-3 px-3.5 py-2 rounded-lg bg-amber-500/15 border border-amber-400/50 text-amber-200 text-xs flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <i className="fa-solid fa-circle-info text-amber-400"></i>
-                  <span>{shortcutConflictNotice}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    setShortcutConflictNotice(null);
-                  }}
-                  className="text-amber-300 hover:text-white text-[11px] font-bold cursor-pointer"
-                >
-                  إخفاء
-                </button>
-              </div>
-            )}
-
-            {/* Recording Instruction Banner when active */}
-            {recordingShortcutId && (
-              <div className="mx-4 mt-3 px-4 py-2.5 rounded-xl bg-emerald-500/20 border border-emerald-400 text-emerald-200 text-xs flex items-center justify-between gap-3 animate-pulse">
-                <div className="flex items-center gap-2 font-bold">
-                  <i className="fa-solid fa-circle-dot text-emerald-400"></i>
-                  <span>
-                    اضغط الآن على لوحة المفاتيح لتعيين الاختصار الجديد لـ:{' '}
-                    <b className="text-amber-300">
-                      {SHORTCUT_DEFINITIONS.find((d) => d.id === recordingShortcutId)?.titleAr}
-                    </b>{' '}
-                    (اضغط Esc للإلغاء)
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    setRecordingShortcutId(null);
-                  }}
-                  className="px-2.5 py-1 rounded bg-slate-900/90 text-slate-200 hover:text-white text-[11px] font-bold cursor-pointer"
-                >
-                  إلغاء التسجيل
-                </button>
-              </div>
-            )}
-
-            {/* Shortcuts List Grouped by Category */}
-            <div className="flex-1 overflow-y-auto p-4 space-y-4">
-              {/* Built-in Direct CAD & Mouse Control Guide */}
-              {!shortcutSearchQuery.trim() && (
-                <div className="space-y-2">
-                  <h3 className="text-xs font-extrabold text-amber-400 flex items-center gap-2 px-1">
-                    <i className="fa-solid fa-computer-mouse text-[11px]"></i>
-                    <span>اختصارات التحكم المباشر بالماوس والكيبورد (CAD Direct Controls)</span>
-                  </h3>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {[
-                      { keys: 'الأسهم ← ↑ ↓ →', desc: 'تحريك دقيق 1 مم' },
-                      { keys: 'Shift + الأسهم', desc: 'تحريك سريع 10 مم' },
-                      { keys: 'Alt + الأسهم', desc: 'تحريك مجهري 0.2 مم' },
-                      { keys: '[  أو  ]', desc: 'تدوير حر ±15°' },
-                      { keys: '+  /  -  /  0', desc: 'تكبير / تصغير / 100%' },
-                      { keys: 'Space + سحب', desc: 'تحريك الكانفاس باليد' },
-                      { keys: 'Alt + سحب قطعة', desc: 'تجاوز الجذب المغناطيسي' },
-                      { keys: 'Ctrl+Z / Ctrl+Y', desc: 'تراجع / إعادة' },
-                      { keys: 'Ctrl+A / Delete', desc: 'تحديد الكل / حذف' },
-                      { keys: 'Ctrl+G / Shift+G', desc: 'تجميع / فك تجميع' },
-                      { keys: 'نقر مزدوج بالخلفية', desc: 'احتواء اللوح بالكامل' },
-                      { keys: 'F1  أو  Ctrl+K', desc: 'فتح لوحة الاختصارات' },
-                    ].map((item, idx) => (
-                      <div
-                        key={idx}
-                        className="p-2 rounded-lg bg-[#0f1623] border border-slate-800 flex flex-col justify-between gap-1"
-                      >
-                        <kbd
-                          dir="ltr"
-                          className="px-2 py-0.5 rounded bg-[#090e17] border border-slate-700/80 text-amber-300 font-mono text-[10px] font-extrabold w-fit"
-                        >
-                          {item.keys}
-                        </kbd>
-                        <span className="text-[11px] text-slate-300 font-bold">{item.desc}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {(
-                [
-                  'التحكم بالكانفاس',
-                  'الشبكة والعرض الهندسي',
-                  'الملفات والتعشيش',
-                  'الخامات والتوليد',
-                ] as const
-              ).map((catName) => {
-                const q = shortcutSearchQuery.trim().toLowerCase();
-                const filteredDefs = SHORTCUT_DEFINITIONS.filter((def) => {
-                  if (def.category !== catName) return false;
-                  if (!q) return true;
-                  return (
-                    def.titleAr.toLowerCase().includes(q) ||
-                    def.titleEn.toLowerCase().includes(q) ||
-                    def.description.toLowerCase().includes(q) ||
-                    formatShortcutBadge(shortcutBindings[def.id]).toLowerCase().includes(q)
-                  );
-                });
-
-                if (filteredDefs.length === 0) return null;
-
-                return (
-                  <div key={catName} className="space-y-2">
-                    <h3 className="text-xs font-extrabold text-emerald-400 flex items-center gap-2 px-1">
-                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400"></span>
-                      <span>{catName}</span>
-                    </h3>
-                    <div className="divide-y divide-slate-800/80 rounded-xl border border-slate-800 bg-[#0f1623] overflow-hidden">
-                      {filteredDefs.map((def) => {
-                        const currentBinding = shortcutBindings[def.id];
-                        const defaultBinding = DEFAULT_SHORTCUT_BINDINGS[def.id];
-                        const isRecording = recordingShortcutId === def.id;
-                        const isCustomized =
-                          currentBinding.code !== defaultBinding.code ||
-                          Boolean(currentBinding.ctrl) !== Boolean(defaultBinding.ctrl) ||
-                          Boolean(currentBinding.shift) !== Boolean(defaultBinding.shift) ||
-                          Boolean(currentBinding.alt) !== Boolean(defaultBinding.alt);
-
-                        return (
-                          <div
-                            key={def.id}
-                            className={`p-3 flex items-center justify-between gap-4 transition-colors ${
-                              isRecording ? 'bg-emerald-950/40' : 'hover:bg-slate-900/60'
-                            }`}
-                          >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <div className="w-8 h-8 rounded-lg bg-[#162032] border border-slate-700/80 flex items-center justify-center text-amber-400 text-xs shrink-0">
-                                <i className={`fa-solid ${def.icon}`}></i>
-                              </div>
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2">
-                                  <span className="text-xs font-extrabold text-slate-100 truncate">
-                                    {def.titleAr}
-                                  </span>
-                                  <span className="text-[10px] font-mono text-slate-400">
-                                    ({def.titleEn})
-                                  </span>
-                                  {isCustomized && (
-                                    <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[9px] font-bold">
-                                      مخصص
-                                    </span>
-                                  )}
-                                </div>
-                                <p className="text-[11px] text-slate-400 truncate mt-0.5">
-                                  {def.description}
-                                </p>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-2 shrink-0">
-                              {/* Current Hotkey Badge */}
-                              <kbd
-                                dir="ltr"
-                                className={`px-3 py-1.5 rounded-lg font-mono text-xs font-extrabold border min-w-[88px] text-center ${
-                                  isRecording
-                                    ? 'bg-emerald-500 text-slate-950 border-emerald-300 shadow-[0_0_12px_rgba(16,185,129,0.5)]'
-                                    : 'bg-[#090e17] text-amber-300 border-slate-700'
-                                }`}
-                              >
-                                {isRecording ? 'اضغط مفتاحاً...' : formatShortcutBadge(currentBinding)}
-                              </kbd>
-
-                              {/* Record Custom Key Button */}
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  setRecordingShortcutId(isRecording ? null : def.id);
-                                }}
-                                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                                  isRecording
-                                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                                    : 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30'
-                                }`}
-                              >
-                                {isRecording ? 'إلغاء' : 'تخصيص'}
-                              </button>
-
-                              {/* Execute Action Directly Button */}
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  setShortcutsModalOpen(false);
-                                  setRecordingShortcutId(null);
-                                  executeShortcutAction(def.id);
-                                }}
-                                title="تنفيذ هذا الإجراء الآن"
-                                className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-amber-300 flex items-center justify-center text-xs cursor-pointer"
-                              >
-                                <i className="fa-solid fa-play text-[10px]"></i>
-                              </button>
-
-                              {/* Reset Single Action to Default */}
-                              {isCustomized && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.preventDefault();
-                                    handleResetSingleShortcut(def.id);
-                                  }}
-                                  title={`استعادة الافتراضي (${formatShortcutBadge(defaultBinding)})`}
-                                  className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center text-xs cursor-pointer"
-                                >
-                                  <i className="fa-solid fa-rotate-left text-[10px]"></i>
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Modal Footer */}
-            <div className="px-4 py-3 bg-[#0f172a] border-t border-slate-800 flex items-center justify-between text-[11px] text-slate-400">
-              <div className="flex items-center gap-2">
-                <i className="fa-solid fa-shield-halved text-emerald-400"></i>
-                <span>يتم حفظ الاختصارات المخصصة تلقائياً في ذاكرة البرنامج (localStorage).</span>
-              </div>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  setShortcutsModalOpen(false);
-                  setRecordingShortcutId(null);
-                }}
-                className="px-4 py-1.5 rounded-lg bg-gradient-to-l from-emerald-500 to-amber-500 hover:from-emerald-400 hover:to-amber-400 text-slate-950 font-extrabold text-xs cursor-pointer"
-              >
-                تم وحفظ الإعدادات
-              </button>
-            </div>
-          </div>
-        </div>
+              executeShortcutAction(id as ShortcutActionId);
+            }}
+            onClose={() => {
+              setShortcutsModalOpen(false);
+              setRecordingShortcutId(null);
+            }}
+          />
+        </Suspense>
       )}
 
-      <UniversalImportStudioModal
-        open={importStudioOpen}
-        onClose={() => {
-          setImportStudioOpen(false);
-          setImportStudioInitialFiles(null);
-        }}
-        sheetWidthMm={nestingConfig.sheetWidth}
-        sheetHeightMm={nestingConfig.sheetHeight}
-        initialAsset={importStudioInitialAsset}
-        initialFiles={importStudioInitialFiles}
-        editingCanvasItemId={importStudioEditingCanvasItemId}
-        editingArchiveItemId={importStudioEditingArchiveItemId}
-        onInsertItems={handleStudioInsertItems}
-        onSaveToArchive={handleSaveToArchive}
-      />
+      {importStudioOpen && (
+        <ErrorBoundary fallbackTitle="تعذّر فتح استوديو الاستيراد">
+          <Suspense fallback={<ModalLoadingFallback label="جارٍ تحميل استوديو الاستيراد..." />}>
+            <UniversalImportStudioModal
+              open={importStudioOpen}
+              onClose={() => {
+                setImportStudioOpen(false);
+                setImportStudioInitialFiles(null);
+              }}
+              sheetWidthMm={nestingConfig.sheetWidth}
+              sheetHeightMm={nestingConfig.sheetHeight}
+              initialAsset={importStudioInitialAsset}
+              initialFiles={importStudioInitialFiles}
+              editingCanvasItemId={importStudioEditingCanvasItemId}
+              editingArchiveItemId={importStudioEditingArchiveItemId}
+              onInsertItems={handleStudioInsertItems}
+              onSaveToArchive={handleSaveToArchive}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
 
-      <ImageProcessingLabModal
-        isOpen={imageProcessingLabOpen}
-        onClose={() => setImageProcessingLabOpen(false)}
-        onCommitToWorkspace={({ name, svgDocument, widthMm, heightMm, mode }) => {
-          const id = createUniqueItemId('cam-img');
-          const liveItems = canvasItemsRef.current;
-          const pos = findNonOverlappingSpawnPosition(
-            liveItems,
-            {
-              widthMm,
-              heightMm,
-              rotation: 0,
-              scale: 1,
-              scaleX: 1,
-              scaleY: 1,
-            },
-            nestingConfig.sheetWidth,
-            nestingConfig.sheetHeight,
-            nestingConfig.sheetMargin ?? 5,
-            nestingConfig.partSpacing ?? 4
-          );
-          const newItem: CanvasItem = {
-            id,
-            name: `${name} (${mode})`,
-            categoryKey: 'ImageToVector',
-            toolKey: 'ImageTracerTool',
-            svg: svgDocument,
-            dxf: '',
-            x: pos.x,
-            y: pos.y,
-            rotation: 0,
-            scale: 1,
-            scaleX: 1,
-            scaleY: 1,
-            flipX: false,
-            flipY: false,
-            locked: false,
-            widthMm,
-            heightMm,
-            materialPresetId: activePreset?.id,
-            materialPresetName: activePreset?.name,
-          };
-          commitCanvasItems((prev) => [...prev, newItem]);
-          setNestingMetrics(null);
-          setManualNestBaseline(null);
-          setSelectedItemId(id);
-          setSelectedItemIds([id]);
-          showWorkspaceToast(`تمت إضافة "${newItem.name}" إلى لوح العمل.`);
-        }}
-      />
+      {imageProcessingLabOpen && (
+        <ErrorBoundary fallbackTitle="تعذّر فتح مختبر معالجة الصور">
+          <Suspense fallback={<ModalLoadingFallback label="جارٍ تحميل مختبر الصور..." />}>
+            <ImageProcessingLabModal
+              isOpen={imageProcessingLabOpen}
+              onClose={() => setImageProcessingLabOpen(false)}
+              onCommitToWorkspace={({ name, svgDocument, widthMm, heightMm, mode }) => {
+                const commitKey = `trace|${name}|${Math.round(widthMm)}x${Math.round(heightMm)}|${mode}`;
+                if (!insertItemGuardRef.current.tryAcquire(commitKey)) return;
+                try {
+                  const id = createUniqueItemId('cam-img');
+                  const liveItems = canvasItemsRef.current;
+                  const pos = findNonOverlappingSpawnPosition(
+                    liveItems,
+                    {
+                      widthMm,
+                      heightMm,
+                      rotation: 0,
+                      scale: 1,
+                      scaleX: 1,
+                      scaleY: 1,
+                    },
+                    nestingConfig.sheetWidth,
+                    nestingConfig.sheetHeight,
+                    nestingConfig.sheetMargin ?? 10,
+                    nestingConfig.partSpacing ?? 10
+                  );
+                  const newItem: CanvasItem = {
+                    id,
+                    name: `${name} (${mode})`,
+                    categoryKey: 'ImageToVector',
+                    toolKey: 'ImageTracerTool',
+                    svg: svgDocument,
+                    dxf: '',
+                    x: pos.x,
+                    y: pos.y,
+                    rotation: 0,
+                    scale: 1,
+                    scaleX: 1,
+                    scaleY: 1,
+                    flipX: false,
+                    flipY: false,
+                    locked: false,
+                    widthMm,
+                    heightMm,
+                    materialPresetId: activePreset?.id,
+                    materialPresetName: activePreset?.name,
+                  };
+                  commitCanvasItems((prev) => [...prev, newItem]);
+                  setNestingMetrics(null);
+                  setManualNestBaseline(null);
+                  setSelectedItemId(id);
+                  setSelectedItemIds([id]);
+                  showWorkspaceToast(`تمت إضافة "${newItem.name}" إلى لوح العمل.`);
+                } finally {
+                  insertItemGuardRef.current.release();
+                }
+              }}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
 
-      <BoxIsometric3DModal
-        open={box3DPreviewOpen}
-        onClose={() => {
-          setBox3DPreviewOpen(false);
-          setPreview3DOverrideItem(null);
-        }}
-        toolName={currentTool.name}
-        toolKey={selectedToolKey}
-        categoryKey={selectedCategoryKey}
-        paramValues={paramValues}
-        onParamChange={handleParamChange}
-        activeItem={
-          activeCanvasItem
-            ? {
-                id: activeCanvasItem.id,
-                name: activeCanvasItem.name,
-                svg: activeCanvasItem.svg,
-                x: activeCanvasItem.x,
-                y: activeCanvasItem.y,
-                widthMm: activeCanvasItem.widthMm,
-                heightMm: activeCanvasItem.heightMm,
-                rotation: activeCanvasItem.rotation,
-                scaleX: activeCanvasItem.scaleX ?? activeCanvasItem.scale ?? 1,
-                scaleY: activeCanvasItem.scaleY ?? activeCanvasItem.scale ?? 1,
-                thicknessMm:
-                  resolveItemMaterialPreset(activeCanvasItem)?.thickness ??
-                  activePreset?.thickness ??
-                  Number(paramValues.thickness || 3),
-                toolKey: activeCanvasItem.toolKey,
+      {box3DPreviewOpen && (
+        <ErrorBoundary fallbackTitle="تعذّر تشغيل العارض ثلاثي الأبعاد">
+          <Suspense fallback={<ModalLoadingFallback label="جارٍ تحميل العارض ثلاثي الأبعاد..." />}>
+            <BoxIsometric3DModal
+              open={box3DPreviewOpen}
+              onClose={() => {
+                setBox3DPreviewOpen(false);
+                setPreview3DOverrideItem(null);
+              }}
+              toolName={currentTool.name}
+              toolKey={selectedToolKey}
+              categoryKey={selectedCategoryKey}
+              paramValues={paramValues}
+              onParamChange={handleParamChange}
+              activeItem={
+                activeCanvasItem
+                  ? {
+                      id: activeCanvasItem.id,
+                      name: activeCanvasItem.name,
+                      svg: activeCanvasItem.svg,
+                      x: activeCanvasItem.x,
+                      y: activeCanvasItem.y,
+                      widthMm: activeCanvasItem.widthMm,
+                      heightMm: activeCanvasItem.heightMm,
+                      rotation: activeCanvasItem.rotation,
+                      scaleX: activeCanvasItem.scaleX ?? activeCanvasItem.scale ?? 1,
+                      scaleY: activeCanvasItem.scaleY ?? activeCanvasItem.scale ?? 1,
+                      thicknessMm:
+                        resolveItemMaterialPreset(activeCanvasItem)?.thickness ??
+                        activePreset?.thickness ??
+                        Number(paramValues.thickness || 3),
+                      toolKey: activeCanvasItem.toolKey,
+                    }
+                  : null
               }
-            : null
-        }
-        allSheetItems={
-          box3DPreviewOpen
-            ? canvasItems.map((it) => ({
+              allSheetItems={canvasItems.map((it) => ({
                 id: it.id,
                 name: it.name,
                 svg: it.svg,
@@ -12760,24 +12592,31 @@ export default function App() {
                   activePreset?.thickness ??
                   Number(paramValues.thickness || 3),
                 toolKey: it.toolKey,
-              }))
-            : []
-        }
-        previewOverrideItem={preview3DOverrideItem}
-        onOpenAssemblyGuide={() => setBoxAssemblyGuideOpen(true)}
-      />
+              }))}
+              previewOverrideItem={preview3DOverrideItem}
+              onOpenAssemblyGuide={() => setBoxAssemblyGuideOpen(true)}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
 
-      <BoxAssemblyGuideModal
-        open={boxAssemblyGuideOpen}
-        onClose={() => setBoxAssemblyGuideOpen(false)}
-        toolName={activeCanvasItem?.name || currentTool.name}
-        toolKey={activeCanvasItem?.toolKey || selectedToolKey}
-        paramValues={paramValues}
-        onOpenFull3D={() => {
-          setPreview3DOverrideItem(null);
-          setBox3DPreviewOpen(true);
-        }}
-      />
+      {boxAssemblyGuideOpen && (
+        <ErrorBoundary fallbackTitle="تعذّر فتح دليل التجميع">
+          <Suspense fallback={<ModalLoadingFallback label="جارٍ تحميل دليل التجميع..." />}>
+            <BoxAssemblyGuideModal
+              open={boxAssemblyGuideOpen}
+              onClose={() => setBoxAssemblyGuideOpen(false)}
+              toolName={activeCanvasItem?.name || currentTool.name}
+              toolKey={activeCanvasItem?.toolKey || selectedToolKey}
+              paramValues={paramValues}
+              onOpenFull3D={() => {
+                setPreview3DOverrideItem(null);
+                setBox3DPreviewOpen(true);
+              }}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
 
       <PreflightCheckDrawer
         report={memoizedPreflightReport}
@@ -12817,30 +12656,145 @@ export default function App() {
         }}
       />
 
-      <ProductionQuoteModal
-        visible={quoteModalOpen}
-        items={toolpathItemsSummary}
-        sheetWidthMm={nestingConfig.sheetWidth}
-        sheetHeightMm={nestingConfig.sheetHeight}
-        sheetsCount={multiSheetPlan?.totalSheets ?? 1}
-        materialName={activePreset?.name || 'خامة مخصصة'}
-        materialThicknessMm={activePreset?.thickness ?? 3}
-        cutSpeedMmPerSec={activePreset?.speed ?? 18}
-        scoreSpeedMmPerSec={activePreset?.scoreSpeed ?? 90}
-        sharedCommonLineSavedMm={
-          (lastDxfOptStats?.commonLineLengthSavedMm ?? 0) +
-          (memoizedGeometryCognitionReport?.sharedCollinearKerfLengthMm ?? 0)
-        }
-        onInsertKerfCard={handleInsertKerfCalibrationCard}
-        onDownloadHtml={(filename, content) => handleDownloadTextFile(filename, content)}
-        onNotify={(msg) => showWorkspaceToast(msg, 'info')}
-        onClose={() => setQuoteModalOpen(false)}
-      />
+      {quoteModalOpen && (
+        <ErrorBoundary fallbackTitle="تعذّر فتح حاسبة التسعير">
+          <Suspense fallback={<ModalLoadingFallback label="جارٍ تحميل حاسبة التسعير..." />}>
+            <ProductionQuoteModal
+              visible={quoteModalOpen}
+              items={toolpathItemsSummary}
+              sheetWidthMm={nestingConfig.sheetWidth}
+              sheetHeightMm={nestingConfig.sheetHeight}
+              sheetsCount={Math.max(
+                1,
+                nestingMetrics?.sheetsUsedCount ?? 1,
+                multiSheetPlan?.totalSheets ?? 1
+              )}
+              materialName={activePreset?.name || 'خامة مخصصة'}
+              materialThicknessMm={activePreset?.thickness ?? 3}
+              cutSpeedMmPerSec={activePreset?.speed ?? 18}
+              scoreSpeedMmPerSec={activePreset?.scoreSpeed ?? 90}
+              sharedCommonLineSavedMm={
+                (lastDxfOptStats?.commonLineLengthSavedMm ?? 0) +
+                (memoizedGeometryCognitionReport?.sharedCollinearKerfLengthMm ?? 0)
+              }
+              onInsertKerfCard={handleInsertKerfCalibrationCard}
+              onDownloadHtml={(filename, content) => handleDownloadTextFile(filename, content)}
+              onNotify={(msg) => showWorkspaceToast(msg, 'info')}
+              onClose={() => setQuoteModalOpen(false)}
+            />
+          </Suspense>
+        </ErrorBoundary>
+      )}
 
-      <CommandPaletteModal
-        visible={commandPaletteOpen}
-        items={commandPaletteItems}
-        onClose={() => setCommandPaletteOpen(false)}
+      {commandPaletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPaletteModal
+            visible={commandPaletteOpen}
+            items={commandPaletteItems}
+            onClose={() => setCommandPaletteOpen(false)}
+          />
+        </Suspense>
+      )}
+
+      {fullBackupModalOpen && (
+        <Suspense fallback={<ModalLoadingFallback label="جارٍ تحميل النسخ الاحتياطي..." />}>
+          <FullBackupModal
+            open={fullBackupModalOpen}
+            onClose={() => setFullBackupModalOpen(false)}
+            onNotify={(msg, variant) =>
+              showWorkspaceToast(msg, variant === 'error' ? 'error' : 'info')
+            }
+            onAfterRestore={({ reloadWorkspace, refreshArchive }) => {
+              if (refreshArchive) {
+                loadProgramArchiveItems()
+                  .then((loaded) => setProgramArchiveItems(loaded))
+                  .catch(() => {});
+              }
+              if (reloadWorkspace) {
+                clearCrashRecoverySnapshot();
+                window.location.reload();
+              }
+            }}
+          />
+        </Suspense>
+      )}
+
+      {projectsModalOpen && (
+        <Suspense fallback={<ModalLoadingFallback label="جارٍ تحميل المشاريع وقوالب الألواح..." />}>
+          <ProjectsAndTemplatesModal
+            open={projectsModalOpen}
+            onClose={() => setProjectsModalOpen(false)}
+            currentSheetConfig={{
+              sheetWidth: nestingConfig.sheetWidth,
+              sheetHeight: nestingConfig.sheetHeight,
+              sheetMargin: nestingConfig.sheetMargin,
+              partSpacing: nestingConfig.partSpacing,
+            }}
+            getCurrentWorkspacePayload={() =>
+              latestWorkspaceStateRef.current as unknown as Record<string, unknown>
+            }
+            onLoadProject={(proj: SavedProjectRecord) => {
+              try {
+                localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(proj.workspacePayload));
+                clearCrashRecoverySnapshot();
+                window.location.reload();
+              } catch {
+                showWorkspaceToast('تعذّر فتح المشروع المختار.', 'error');
+              }
+            }}
+            onCreateBlankProject={() => {
+              try {
+                const blank = {
+                  ...latestWorkspaceStateRef.current,
+                  canvasItems: [],
+                  selectedItemId: null,
+                  updatedAt: Date.now(),
+                };
+                localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(blank));
+                clearCrashRecoverySnapshot();
+                window.location.reload();
+              } catch {
+                showWorkspaceToast('تعذّر إنشاء لوح جديد.', 'error');
+              }
+            }}
+            onApplySheetTemplate={(tpl: SheetTemplateRecord) => {
+              setNestingConfig((prev) => {
+                const next = {
+                  ...prev,
+                  sheetWidth: tpl.sheetWidth,
+                  sheetHeight: tpl.sheetHeight,
+                  sheetMargin: tpl.sheetMargin,
+                  partSpacing: tpl.partSpacing,
+                };
+                try {
+                  localStorage.setItem('axislab_nesting_config_v1', JSON.stringify(next));
+                } catch {
+                  // Ignore storage errors
+                }
+                return next;
+              });
+            }}
+            onNotify={(msg, variant) => showWorkspaceToast(msg, variant || 'info')}
+          />
+        </Suspense>
+      )}
+
+      <CrashRecoveryBanner
+        snapshot={recoverySnapshot}
+        onRestore={(snap) => {
+          try {
+            localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(snap.payload));
+            clearCrashRecoverySnapshot();
+            setRecoverySnapshot(null);
+            window.location.reload();
+          } catch {
+            showWorkspaceToast('تعذّرت استعادة الجلسة السابقة.', 'error');
+          }
+        }}
+        onDismiss={() => {
+          clearCrashRecoverySnapshot();
+          setRecoverySnapshot(null);
+        }}
       />
     </div>
   );

@@ -1096,7 +1096,7 @@ export function buildFingerJointHandlePocketParts(
   const horizRaw: [number, number][] = [
     ...BoxMakerEngine.traceCombSide(0, 0, pw, 0, t, tabsW, 'male_odd', effectiveKerf, t, t, false, false, false),
     ...BoxMakerEngine.traceCombSide(pw, 0, pw, pd, t, tabsDepth, 'male_odd', effectiveKerf, t, t, false, false, false),
-    ...BoxMakerEngine.traceCombSide(pw, pd, 0, pd, t, tabsW, 'female_even', effectiveKerf, t, t, false, false, true),
+    ...BoxMakerEngine.traceCombSide(pw, pd, 0, pd, t, tabsW, 'female_even', effectiveKerf, t, t, false, false, false),
     ...BoxMakerEngine.traceCombSide(0, pd, 0, 0, t, tabsDepth, 'male_odd', effectiveKerf, t, t, false, false, false),
   ];
   const horizPts = BoxMakerEngine.cleanPolygonPoints(horizRaw);
@@ -1106,7 +1106,7 @@ export function buildFingerJointHandlePocketParts(
   const vertRaw: [number, number][] = [
     ...BoxMakerEngine.traceCombSide(0, 0, ph, 0, t, tabsH, 'male_odd', effectiveKerf, t, t, false, false, false),
     ...BoxMakerEngine.traceCombSide(ph, 0, ph, pd, t, tabsDepth, 'female_even', effectiveKerf, t, t, false, false, true),
-    ...BoxMakerEngine.traceCombSide(ph, pd, 0, pd, t, tabsH, 'female_even', effectiveKerf, t, t, false, false, true),
+    ...BoxMakerEngine.traceCombSide(ph, pd, 0, pd, t, tabsH, 'female_even', effectiveKerf, t, t, false, false, false),
     ...BoxMakerEngine.traceCombSide(0, pd, 0, 0, t, tabsDepth, 'female_even', effectiveKerf, t, t, false, false, true),
   ];
   const vertPts = BoxMakerEngine.cleanPolygonPoints(vertRaw);

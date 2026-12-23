@@ -199,7 +199,8 @@ export const ISLAMIC_PATTERN_OPTIONS: string[] = [
   "تقاطع أندلسي موريسكي متصل — MoorishCross",
   "نجمة عشرية مملوكية متشابكة — TenPointMamlukStar",
   "مشربية جالي متشابكة — InterlacedJaliLattice",
-  "شمسة سمرقندية 16 رأس متشابكة — SixteenPointShamsa"
+  "شمسة سمرقندية 16 رأس متشابكة — SixteenPointShamsa",
+  "نفس الرحمن — فسيفساء قصر الحمراء المتشابكة (Breath of the Compassionate) — BreathOfCompassionate"
 ];
 
 export const CategoriesConfig: Record<string, CategoryDefinition> = {
@@ -280,6 +281,27 @@ export const CategoriesConfig: Record<string, CategoryDefinition> = {
           { id: "spacing", label: "سماكة الجسور بين الوحدات (Web Thickness مم)", type: "range", min: 0, max: 18, step: 0.2, val: 0 },
           { id: "unitWebThickness", label: "سماكة خط الوحدة الداخلية (Unit Web Thickness مم)", type: "range", min: 0, max: 16, step: 0.2, val: 0 },
           { id: "margin", label: "سماكة إطار المحراب (Margin مم)", type: "range", min: 8, max: 35, step: 1, val: 14 }
+        ]
+      },
+      MuqarnasStarTile: {
+        name: "بلاطة مقرنصات ونجمة ثمانية (Muqarnas Star Tile)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "tileSize", label: "مقاس البلاطة المربعة (مم)", type: "range", min: 80, max: 420, step: 5, val: 180 },
+          { id: "starPoints", label: "عدد رؤوس النجمة الهندسية", type: "range", min: 6, max: 16, step: 1, val: 8 },
+          { id: "rings", label: "عدد حلقات النجوم المتداخلة", type: "range", min: 1, max: 4, step: 1, val: 2 },
+          { id: "frameWidth", label: "عرض الإطار الخارجي (مم)", type: "range", min: 6, max: 35, step: 1, val: 14 },
+          { id: "mountingHoles", label: "ثقوب تثبيت بالزوايا", type: "select", options: ["نعم", "لا"], val: "نعم" }
+        ]
+      },
+      KhatamHexLatticePanel: {
+        name: "لوحة خاتم سداسية مشبّكة (Khatam Hex Lattice)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "outerRadius", label: "نصف قطر اللوحة السداسية (مم)", type: "range", min: 60, max: 300, step: 5, val: 120 },
+          { id: "cellRadius", label: "حجم نجمة الخاتم الداخلية (مم)", type: "range", min: 16, max: 55, step: 2, val: 28 },
+          { id: "borderWidth", label: "عرض الإطار الخارجي (مم)", type: "range", min: 6, max: 30, step: 1, val: 12 },
+          { id: "scoreInlay", label: "إضافة نقش تعليم سداسي حول النجوم", type: "select", options: ["نعم", "لا"], val: "نعم" }
         ]
       }
     }
@@ -503,6 +525,42 @@ export const CategoriesConfig: Record<string, CategoryDefinition> = {
           { id: "stickEndType", label: "شكل نهاية العمود", type: "select", options: STICK_END_OPTIONS, val: STICK_END_OPTIONS[2] },
           { id: "stickLength", label: "طول العمود (مم)", type: "number", min: 25, max: 120, step: 1, val: 48 },
           { id: "stickWidth", label: "عرض العمود (مم)", type: "number", min: 2.5, max: 12, step: 0.5, val: 4.5 }
+        ]
+      },
+      CrescentMoonTopper: {
+        name: "تغريسة هلال ونجمة مع اسم (Crescent Moon Topper)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "text", label: "النص العربي أو الإنجليزي", type: "text", val: "رمضان كريم" },
+          { id: "font", label: "نوع ونمط الخط (131 خط)", type: "select", options: ARABIC_CALLIGRAPHY_FONTS, val: ARABIC_CALLIGRAPHY_FONTS[0] },
+          { id: "diameter", label: "قطر الهلال (مم)", type: "range", min: 80, max: 260, step: 5, val: 150 },
+          { id: "fontSize", label: "حجم الخط (مم)", type: "range", min: 12, max: 36, step: 1, val: 20 },
+          { id: "stickLength", label: "طول العمود (مم)", type: "range", min: 30, max: 130, step: 5, val: 70 },
+          { id: "stickWidth", label: "عرض العمود (مم)", type: "range", min: 4, max: 14, step: 0.5, val: 7 }
+        ]
+      },
+      HeartBalloonsTopper: {
+        name: "تغريسة قلب وبالونات احتفالية (Heart & Balloons)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "text", label: "النص المنقوش داخل القلب", type: "text", val: "ألف مبروك" },
+          { id: "font", label: "نوع ونمط الخط (131 خط)", type: "select", options: ARABIC_CALLIGRAPHY_FONTS, val: ARABIC_CALLIGRAPHY_FONTS[3] },
+          { id: "width", label: "عرض القلب (مم)", type: "range", min: 90, max: 260, step: 5, val: 150 },
+          { id: "fontSize", label: "حجم الخط (مم)", type: "range", min: 12, max: 34, step: 1, val: 18 },
+          { id: "stickLength", label: "طول العمود (مم)", type: "range", min: 30, max: 130, step: 5, val: 70 },
+          { id: "stickWidth", label: "عرض العمود (مم)", type: "range", min: 4, max: 14, step: 0.5, val: 7 }
+        ]
+      },
+      GraduationCapTopper: {
+        name: "تغريسة قبعة تخرج وعام (Graduation Cap Topper)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "yearText", label: "سنة التخرج", type: "text", val: "2026" },
+          { id: "nameText", label: "عبارة التخرج / الاسم", type: "text", val: "مبروك التخرج" },
+          { id: "font", label: "نوع ونمط الخط (131 خط)", type: "select", options: ARABIC_CALLIGRAPHY_FONTS, val: ARABIC_CALLIGRAPHY_FONTS[11] },
+          { id: "width", label: "عرض القبعة (مم)", type: "range", min: 100, max: 280, step: 5, val: 170 },
+          { id: "stickLength", label: "طول العمود (مم)", type: "range", min: 30, max: 130, step: 5, val: 70 },
+          { id: "stickWidth", label: "عرض العمود (مم)", type: "range", min: 5, max: 14, step: 0.5, val: 8 }
         ]
       }
     }
@@ -1103,11 +1161,11 @@ export const CategoriesConfig: Record<string, CategoryDefinition> = {
         name: "خزانة أدراج متعددة الطوابق والأعمدة (Multi-Drawer Parts Cabinet)",
         engine: "AxisLab_SpecializedEngineeringEngines",
         params: [
-          { id: "width", label: "عرض الخزانة الكلي X (مم)", type: "range", min: 100, max: 450, step: 10, val: 220 },
-          { id: "depth", label: "عمق الخزانة Y (مم)", type: "range", min: 75, max: 300, step: 5, val: 130 },
-          { id: "height", label: "ارتفاع الخزانة Z (مم)", type: "range", min: 80, max: 380, step: 10, val: 160 },
+          { id: "width", label: "عرض الخزانة الكلي X (مم)", type: "range", min: 100, max: 450, step: 10, val: 160 },
+          { id: "depth", label: "عمق الخزانة Y (مم)", type: "range", min: 75, max: 300, step: 5, val: 80 },
+          { id: "height", label: "ارتفاع الخزانة Z (مم)", type: "range", min: 80, max: 380, step: 10, val: 90 },
           { id: "drawerCols", label: "عدد أعمدة الأدراج (Columns)", type: "range", min: 1, max: 4, step: 1, val: 2 },
-          { id: "drawerRows", label: "عدد طوابق الأدراج (Rows)", type: "range", min: 2, max: 5, step: 1, val: 3 },
+          { id: "drawerRows", label: "عدد طوابق الأدراج (Rows)", type: "range", min: 2, max: 5, step: 1, val: 2 },
           { id: "thickness", label: "سماكة المادة (مم)", type: "range", min: 2, max: 8, step: 0.5, val: 3 },
           { id: "kerf", label: "تعويض شعاع الليزر Kerf (مم)", type: "range", min: 0, max: 0.5, step: 0.01, val: 0.15 },
           { id: "drawerClearance", label: "خلوص انزلاق الدرج (Drawer Slip Clearance مم)", type: "range", min: 0.3, max: 2.0, step: 0.1, val: 0.8 },
@@ -1373,6 +1431,40 @@ export const CategoriesConfig: Record<string, CategoryDefinition> = {
           { id: "thickness", label: "سماكة المادة (مم)", type: "range", min: 1.5, max: 6, step: 0.1, val: 3 },
           { id: "kerf", label: "تعويض شعاع الليزر Kerf (مم)", type: "range", min: 0, max: 0.5, step: 0.01, val: 0.15 }
         ]
+      },
+      HexagonalJewelryBox: {
+        name: "علبة مجوهرات سداسية بغطاء منقوش (Hex Jewelry Box)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "sideLength", label: "طول ضلع السداسي (مم)", type: "range", min: 28, max: 110, step: 2, val: 52 },
+          { id: "height", label: "ارتفاع العلبة (مم)", type: "range", min: 25, max: 130, step: 2, val: 48 },
+          { id: "thickness", label: "سماكة المادة (مم)", type: "range", min: 1.5, max: 6, step: 0.1, val: 3 },
+          { id: "kerf", label: "تعويض شعاع الليزر Kerf (مم)", type: "range", min: 0, max: 0.5, step: 0.01, val: 0.15 }
+        ]
+      },
+      MagneticCardDeckBox: {
+        name: "علبة كروت وبطاقات ألعاب (Card Deck Box)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "cardWidth", label: "عرض البطاقة الداخلي (مم)", type: "range", min: 55, max: 120, step: 1, val: 68 },
+          { id: "cardHeight", label: "ارتفاع البطاقة الداخلي (مم)", type: "range", min: 70, max: 160, step: 1, val: 96 },
+          { id: "depth", label: "عمق العلبة / سماكة الرزمة (مم)", type: "range", min: 18, max: 85, step: 1, val: 34 },
+          { id: "thickness", label: "سماكة المادة (مم)", type: "range", min: 1.5, max: 6, step: 0.1, val: 3 },
+          { id: "kerf", label: "تعويض شعاع الليزر Kerf (مم)", type: "range", min: 0, max: 0.5, step: 0.01, val: 0.15 }
+        ]
+      },
+      TeaBagOrganizerBox: {
+        name: "منظم أكياس شاي وقهوة مقسّم (Tea Bag Organizer)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "width", label: "عرض المنظم (مم)", type: "range", min: 120, max: 380, step: 5, val: 210 },
+          { id: "depth", label: "عمق المنظم (مم)", type: "range", min: 80, max: 260, step: 5, val: 140 },
+          { id: "height", label: "ارتفاع الجدران (مم)", type: "range", min: 50, max: 140, step: 5, val: 75 },
+          { id: "columns", label: "عدد الأعمدة (خانات العرض)", type: "range", min: 2, max: 5, step: 1, val: 3 },
+          { id: "rows", label: "عدد الصفوف (خانات العمق)", type: "range", min: 1, max: 3, step: 1, val: 2 },
+          { id: "thickness", label: "سماكة المادة (مم)", type: "range", min: 2, max: 6, step: 0.1, val: 3 },
+          { id: "kerf", label: "تعويض شعاع الليزر Kerf (مم)", type: "range", min: 0, max: 0.5, step: 0.01, val: 0.15 }
+        ]
       }
     }
   },
@@ -1468,6 +1560,7 @@ export const CategoriesConfig: Record<string, CategoryDefinition> = {
             ],
             val: "إطار حفر مزدوج (Double Score Trim)"
           },
+          { id: "accentCount", label: "عدد النجمات / الثقوب المفرغة حول الإطار (4-24)", type: "range", min: 4, max: 24, step: 1, val: 4 },
           { id: "hangingHoles", label: "عدد ثقوب التعليق الجداري (0-2)", type: "range", min: 0, max: 2, step: 1, val: 1 },
           { id: "addBackStandSlot", label: "توليد قاعدة طاولة لحمل البرواز", type: "select", options: ["نعم", "لا"], val: "نعم" }
         ]
@@ -1630,6 +1723,40 @@ export const CategoriesConfig: Record<string, CategoryDefinition> = {
           },
           { id: "spokesCount", label: "عدد أذرع التفريغ الشعاعي (4-12)", type: "range", min: 4, max: 12, step: 1, val: 6 }
         ]
+      },
+      PuzzleTangramSet: {
+        name: "مجموعة بازل تانغرام 7 قطع مع إطار (Tangram Puzzle)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "size", label: "مقاس المربع الداخلي (مم)", type: "range", min: 80, max: 300, step: 5, val: 140 },
+          { id: "frameBorder", label: "عرض إطار الصينية (مم)", type: "range", min: 6, max: 25, step: 1, val: 12 },
+          { id: "pieceGap", label: "خلوص الفصل بين القطع (مم)", type: "range", min: 0.5, max: 6, step: 0.5, val: 2.5 },
+          { id: "includeTray", label: "تضمين إطار الحفظ الخارجي", type: "select", options: ["نعم", "لا"], val: "نعم" }
+        ]
+      },
+      JewelryEarringOrganizer: {
+        name: "حامل أقراط وإكسسوارات مقوّس (Earring Stand)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "title", label: "عنوان منقوش أعلى الحامل", type: "text", val: "ACCESSORIES" },
+          { id: "width", label: "عرض الحامل (مم)", type: "range", min: 80, max: 260, step: 5, val: 140 },
+          { id: "height", label: "ارتفاع الحامل (مم)", type: "range", min: 100, max: 300, step: 5, val: 180 },
+          { id: "rows", label: "عدد صفوف ثقوب الأقراط", type: "range", min: 2, max: 6, step: 1, val: 4 },
+          { id: "cols", label: "عدد أعمدة ثقوب الأقراط", type: "range", min: 2, max: 6, step: 1, val: 4 },
+          { id: "thickness", label: "سماكة المادة (مم)", type: "range", min: 2, max: 6, step: 0.1, val: 3 }
+        ]
+      },
+      DoorSignHangerPlaque: {
+        name: "لوحة باب ومقبض معلقة (Door Hanger Plaque)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "title", label: "العنوان الرئيسي", type: "text", val: "ممنوع الإزعاج" },
+          { id: "subtitle", label: "العنوان الفرعي", type: "text", val: "DO NOT DISTURB" },
+          { id: "font", label: "نوع ونمط الخط (131 خط)", type: "select", options: ARABIC_CALLIGRAPHY_FONTS, val: ARABIC_CALLIGRAPHY_FONTS[0] },
+          { id: "width", label: "عرض اللوحة (مم)", type: "range", min: 70, max: 140, step: 5, val: 95 },
+          { id: "height", label: "ارتفاع اللوحة (مم)", type: "range", min: 160, max: 320, step: 5, val: 235 },
+          { id: "knobRadius", label: "نصف قطر فتحة المقبض (مم)", type: "range", min: 18, max: 40, step: 1, val: 28 }
+        ]
       }
     }
   },
@@ -1729,6 +1856,38 @@ export const CategoriesConfig: Record<string, CategoryDefinition> = {
           { id: "nutWidth", label: "عرض الصامولة (مم)", type: "range", min: 4, max: 14, step: 0.1, val: 5.5 },
           { id: "kerf", label: "تعويض الكيرف (مم)", type: "range", min: 0, max: 0.4, step: 0.01, val: 0.15 }
         ]
+      },
+      TimingBeltPulley: {
+        name: "بكرة سير توقيت مسننة GT2 (Timing Pulley)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "teeth", label: "عدد أسنان البكرة", type: "range", min: 12, max: 80, step: 1, val: 24 },
+          { id: "pitchMm", label: "خطوة السن Pitch (مم)", type: "range", min: 2, max: 8, step: 0.5, val: 3 },
+          { id: "boreDiameter", label: "قطر ثقب المحور (مم)", type: "range", min: 3, max: 25, step: 0.5, val: 8 },
+          { id: "lightenHoles", label: "عدد ثقوب التخفيف الشعاعية", type: "range", min: 0, max: 8, step: 1, val: 6 },
+          { id: "dShaft", label: "شطف عمود D-Shaft مضاد للانزلاق", type: "select", options: ["نعم", "لا"], val: "نعم" }
+        ]
+      },
+      AdjustableAngleGusset: {
+        name: "زاوية تثبيت صناعية ومثلث تقوية (L-Bracket & Gusset)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "legWidth", label: "طول الذراع الأفقية (مم)", type: "range", min: 50, max: 220, step: 5, val: 110 },
+          { id: "legHeight", label: "طول الذراع العمودية (مم)", type: "range", min: 50, max: 220, step: 5, val: 110 },
+          { id: "armWidth", label: "عرض الذراع (مم)", type: "range", min: 18, max: 60, step: 2, val: 28 },
+          { id: "boltDiameter", label: "قطر فتحة البرغي (مم)", type: "range", min: 3, max: 12, step: 0.5, val: 5 },
+          { id: "includeGusset", label: "إضافة مثلث التقوية الجانبي", type: "select", options: ["نعم", "لا"], val: "نعم" }
+        ]
+      },
+      BoxFingerJointGauge: {
+        name: "مسطرة قياس الكيرف والتعشيق (Kerf Fit Gauge)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "nominalThickness", label: "السماكة الاسمية للوح (مم)", type: "range", min: 1.5, max: 10, step: 0.5, val: 3 },
+          { id: "stepMm", label: "مقدار التدرج بين الشقوق (مم)", type: "range", min: 0.05, max: 0.25, step: 0.05, val: 0.1 },
+          { id: "slotsCount", label: "عدد شقوق الاختبار", type: "range", min: 5, max: 9, step: 2, val: 7 },
+          { id: "slotDepth", label: "عمق الشق (مم)", type: "range", min: 12, max: 35, step: 1, val: 18 }
+        ]
       }
     }
   },
@@ -1773,6 +1932,26 @@ export const CategoriesConfig: Record<string, CategoryDefinition> = {
           { id: "thickness", label: "سماكة الخشب / الأكريليك (مم)", type: "range", min: 3, max: 12, step: 0.5, val: 5 },
           { id: "kerf", label: "تعويض الكيرف Kerf (مم)", type: "range", min: 0, max: 0.4, step: 0.01, val: 0.15 }
         ]
+      },
+      HeadphoneArchStand: {
+        name: "حامل سماعات رأس مقوّس (Headphone Stand)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "height", label: "ارتفاع الحامل (مم)", type: "range", min: 180, max: 340, step: 5, val: 250 },
+          { id: "baseWidth", label: "عرض القاعدة المتقاطعة (مم)", type: "range", min: 90, max: 200, step: 5, val: 135 },
+          { id: "thickness", label: "سماكة المادة (مم)", type: "range", min: 3, max: 12, step: 0.5, val: 5 },
+          { id: "kerf", label: "تعويض الكيرف Kerf (مم)", type: "range", min: 0, max: 0.4, step: 0.01, val: 0.15 }
+        ]
+      },
+      BookCookbookEasel: {
+        name: "حامل مصحف وكتب متعشق (Book / Quran Easel)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "width", label: "عرض اللوح (مم)", type: "range", min: 110, max: 300, step: 5, val: 175 },
+          { id: "height", label: "ارتفاع اللوح (مم)", type: "range", min: 140, max: 360, step: 5, val: 230 },
+          { id: "thickness", label: "سماكة المادة (مم)", type: "range", min: 3, max: 12, step: 0.5, val: 5 },
+          { id: "kerf", label: "تعويض الكيرف Kerf (مم)", type: "range", min: 0, max: 0.4, step: 0.01, val: 0.15 }
+        ]
       }
     }
   },
@@ -1803,8 +1982,8 @@ export const CategoriesConfig: Record<string, CategoryDefinition> = {
             options: ISLAMIC_PATTERN_OPTIONS,
             val: ISLAMIC_PATTERN_OPTIONS[0]
           },
-          { id: "width", label: "عرض اللوح (مم)", type: "range", min: 80, max: 800, step: 10, val: 280 },
-          { id: "height", label: "ارتفاع اللوح (مم)", type: "range", min: 80, max: 800, step: 10, val: 360 },
+          { id: "width", label: "عرض اللوح (مم)", type: "range", min: 80, max: 800, step: 10, val: 240 },
+          { id: "height", label: "ارتفاع اللوح (مم)", type: "range", min: 80, max: 800, step: 10, val: 290 },
           { id: "size", label: "حجم وحدة الزخرفة (مم)", type: "range", min: 20, max: 120, step: 2, val: 44 },
           { id: "patternDensity", label: "كثافة تكرار الشبكة (Pattern Density — الصفوف والأعمدة)", type: "range", min: 0.5, max: 2.5, step: 0.05, val: 1.0 },
           { id: "spacing", label: "المسافة الفاصلة (مم)", type: "range", min: 0, max: 30, step: 0.5, val: 0 },
@@ -1822,8 +2001,8 @@ export const CategoriesConfig: Record<string, CategoryDefinition> = {
             options: ISLAMIC_PATTERN_OPTIONS,
             val: ISLAMIC_PATTERN_OPTIONS[0]
           },
-          { id: "width", label: "عرض اللوح (مم)", type: "range", min: 100, max: 800, step: 10, val: 280 },
-          { id: "height", label: "ارتفاع اللوح (مم)", type: "range", min: 100, max: 800, step: 10, val: 360 },
+          { id: "width", label: "عرض اللوح (مم)", type: "range", min: 100, max: 800, step: 10, val: 240 },
+          { id: "height", label: "ارتفاع اللوح (مم)", type: "range", min: 100, max: 800, step: 10, val: 290 },
           { id: "starSize", label: "حجم الوحدة الزخرفية (مم)", type: "range", min: 20, max: 100, step: 2, val: 48 },
           { id: "patternDensity", label: "كثافة تكرار الشبكة (Pattern Density — الصفوف والأعمدة)", type: "range", min: 0.5, max: 2.5, step: 0.05, val: 1.0 },
           { id: "gap", label: "سماكة الجسور بين الوحدات (Web Thickness مم)", type: "range", min: 0, max: 18, step: 0.2, val: 0 },
@@ -1877,6 +2056,27 @@ export const CategoriesConfig: Record<string, CategoryDefinition> = {
           { id: "ribsYCount", label: "عدد الأعصاب العرضية (Y-Ribs)", type: "range", min: 2, max: 8, step: 1, val: 4 },
           { id: "thickness", label: "سماكة اللوح للتعشيق المتصالب (مم)", type: "range", min: 1.5, max: 10, step: 0.1, val: 3 },
           { id: "kerf", label: "تعويض شعاع الليزر Kerf (مم)", type: "range", min: 0, max: 0.4, step: 0.01, val: 0.15 }
+        ]
+      },
+      ParametricTopographyLayers: {
+        name: "طبقات تضاريس جبلية ثلاثية الأبعاد (Topography Stack)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "layersCount", label: "عدد الطبقات المتراكبة", type: "range", min: 3, max: 8, step: 1, val: 5 },
+          { id: "outerRadius", label: "نصف قطر الطبقة الكبرى (مم)", type: "range", min: 40, max: 150, step: 5, val: 75 },
+          { id: "lobes", label: "عدد التموجات التضاريسية", type: "range", min: 2, max: 9, step: 1, val: 5 },
+          { id: "wobble", label: "حدة التعرج العضوي", type: "range", min: 0.04, max: 0.28, step: 0.02, val: 0.16 },
+          { id: "alignmentHoles", label: "ثقوب محاذاة التجميع", type: "select", options: ["نعم", "لا"], val: "نعم" }
+        ]
+      },
+      OpticalGuillocheRosette: {
+        name: "قرص غيوشيه وموجات بصرية (Guilloche Rosette)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "outerRadius", label: "نصف قطر القرص (مم)", type: "range", min: 50, max: 240, step: 5, val: 100 },
+          { id: "petals", label: "عدد دورات الموجة", type: "range", min: 5, max: 24, step: 1, val: 12 },
+          { id: "waveLayers", label: "عدد طبقات الحفر الموجي", type: "range", min: 3, max: 10, step: 1, val: 6 },
+          { id: "centerCutout", label: "تفريغ دائرة مركزية", type: "select", options: ["نعم", "لا"], val: "نعم" }
         ]
       }
     }
@@ -1994,6 +2194,28 @@ export const CategoriesConfig: Record<string, CategoryDefinition> = {
             val: "إطار مستطيل (Rectangle Frame)"
           }
         ]
+      },
+      SundialCompassPlate: {
+        name: "ساعة شمسية وبوصلة فلكية (Sundial & Gnomon)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "radius", label: "نصف قطر القرص الفلكي (مم)", type: "range", min: 60, max: 220, step: 5, val: 100 },
+          { id: "latitude", label: "خط العرض الجغرافي (درجة°)", type: "range", min: 10, max: 70, step: 1, val: 25 },
+          { id: "thickness", label: "سماكة المادة (مم)", type: "range", min: 2, max: 8, step: 0.5, val: 3 },
+          { id: "kerf", label: "تعويض الكيرف Kerf (مم)", type: "range", min: 0, max: 0.4, step: 0.01, val: 0.15 }
+        ]
+      },
+      GeodesicLampShade: {
+        name: "أباجورة ومصباح هندسي بأضلاع متشابكة (Ribbed Lamp Shade)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "height", label: "ارتفاع الأباجورة (مم)", type: "range", min: 120, max: 360, step: 10, val: 210 },
+          { id: "radius", label: "أقصى نصف قطر (مم)", type: "range", min: 55, max: 180, step: 5, val: 105 },
+          { id: "ribsCount", label: "عدد الأضلاع الجانبية", type: "range", min: 6, max: 16, step: 1, val: 10 },
+          { id: "socketDiameter", label: "قطر فتحة حامل اللمبة (مم)", type: "range", min: 24, max: 60, step: 2, val: 40 },
+          { id: "thickness", label: "سماكة المادة (مم)", type: "range", min: 2, max: 6, step: 0.5, val: 3 },
+          { id: "kerf", label: "تعويض الكيرف Kerf (مم)", type: "range", min: 0, max: 0.4, step: 0.01, val: 0.15 }
+        ]
       }
     }
   },
@@ -2046,6 +2268,27 @@ export const CategoriesConfig: Record<string, CategoryDefinition> = {
           { id: "curveMode", label: "نمط مسارات الـ SVG", type: "select", options: ["منحنيات بيزيه ذكية مع حفظ الزوايا (Smart Potrace Bezier)", "منحنيات بيزيه ناعمة (Cubic Bezier)", "مضلعات دقيقة (Polylines)"], val: "منحنيات بيزيه ذكية مع حفظ الزوايا (Smart Potrace Bezier)" },
           { id: "invert", label: "عكس المناطق (Invert)", type: "select", options: ["لا", "نعم"], val: "لا" },
           { id: "addFrame", label: "إطار قص خارجي (Cut Frame)", type: "select", options: ["لا", "نعم"], val: "لا" }
+        ]
+      },
+      QrCodeStencilFrame: {
+        name: "إطار وقالب ستنسل لرموز المسح (QR Stencil Frame)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "size", label: "مقاس الإطار المربع (مم)", type: "range", min: 80, max: 260, step: 5, val: 140 },
+          { id: "margin", label: "هامش الحافة (مم)", type: "range", min: 10, max: 35, step: 1, val: 16 },
+          { id: "gridDensity", label: "كثافة شبكة الستنسل", type: "range", min: 5, max: 11, step: 2, val: 7 },
+          { id: "label", label: "نص أسفل الإطار", type: "text", val: "SCAN ME" }
+        ]
+      },
+      VectorRegistrationJig: {
+        name: "زاوية ضبط ومحاذاة الليزر بمسطرة (Alignment Jig)",
+        engine: "AxisLab_NewSectorShapesEngine",
+        params: [
+          { id: "width", label: "طول المحور X (مم)", type: "range", min: 100, max: 400, step: 10, val: 220 },
+          { id: "height", label: "طول المحور Y (مم)", type: "range", min: 100, max: 360, step: 10, val: 180 },
+          { id: "armWidth", label: "عرض ذراع المسطرة (مم)", type: "range", min: 20, max: 60, step: 2, val: 34 },
+          { id: "tickStepMm", label: "خطوة تدريج المسطرة (مم)", type: "range", min: 5, max: 20, step: 5, val: 10 },
+          { id: "clampBoltMm", label: "قطر ثقوب التثبيت (مم)", type: "range", min: 3, max: 10, step: 0.5, val: 5 }
         ]
       }
     }

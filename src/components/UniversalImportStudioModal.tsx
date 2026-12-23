@@ -15,6 +15,7 @@ import {
   CUSTOM_SAVED_MENU_KEY,
   ProgramArchiveItem,
 } from '../engines/AxisLab_ArchiveStore';
+import { buildFileBatchFingerprint } from '../engines/AxisLab_SmartPlacement';
 
 export interface StudioInsertPayload {
   name: string;
@@ -86,6 +87,9 @@ export const UniversalImportStudioModal: React.FC<UniversalImportStudioModalProp
   const [archiveTagsInput, setArchiveTagsInput] = useState<string>('');
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
 
+  const isIngestingRef = useRef<boolean>(false);
+  const lastProcessedBatchKeyRef = useRef<string>('');
+  const lastAssetIdRef = useRef<string>('');
   const activeAsset = assets[activeIndex] || null;
 
   const menuCategoryOptions = useMemo(() => {
@@ -100,10 +104,18 @@ export const UniversalImportStudioModal: React.FC<UniversalImportStudioModalProp
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      // Clear idempotency keys on close so re-opening later with a fresh file works cleanly
+      lastProcessedBatchKeyRef.current = '';
+      lastAssetIdRef.current = '';
+      isIngestingRef.current = false;
+      return;
+    }
     setErrorMessage(null);
     setSaveFeedback(null);
     if (initialAsset) {
+      if (lastAssetIdRef.current === initialAsset.id) return;
+      lastAssetIdRef.current = initialAsset.id;
       setAssets([initialAsset]);
       setActiveIndex(0);
       setBasePolylinesMap({ [initialAsset.id]: initialAsset.polylines });
@@ -111,12 +123,17 @@ export const UniversalImportStudioModal: React.FC<UniversalImportStudioModalProp
       setArchiveTagsInput(initialAsset.format);
       setActiveSideTab('edit');
     } else if (initialFiles && initialFiles.length > 0) {
+      const batchKey = buildFileBatchFingerprint(initialFiles);
+      if (batchKey && batchKey === lastProcessedBatchKeyRef.current) return;
+      lastProcessedBatchKeyRef.current = batchKey;
       handleIngestFiles(initialFiles);
     }
   }, [open, initialAsset, initialFiles]);
 
   const handleIngestFiles = async (fileList: FileList | File[] | null) => {
     if (!fileList || fileList.length === 0) return;
+    if (isIngestingRef.current) return;
+    isIngestingRef.current = true;
     setIsLoading(true);
     setErrorMessage(null);
     setSaveFeedback(null);
@@ -125,29 +142,40 @@ export const UniversalImportStudioModal: React.FC<UniversalImportStudioModalProp
     const newBaseMap: Record<string, ParsedDxfPolyline[]> = {};
     const errors: string[] = [];
 
-    for (const file of files) {
-      try {
-        const asset = await parseUniversalFile(file, sheetWidthMm, sheetHeightMm);
-        parsedBatch.push(asset);
-        newBaseMap[asset.id] = asset.polylines;
-      } catch (err: any) {
-        errors.push(`${file.name}: ${err?.message || 'تعذر قراءة الملف'}`);
+    try {
+      for (const file of files) {
+        try {
+          const asset = await parseUniversalFile(file, sheetWidthMm, sheetHeightMm);
+          parsedBatch.push(asset);
+          newBaseMap[asset.id] = asset.polylines;
+        } catch (err: any) {
+          errors.push(`${file.name}: ${err?.message || 'تعذر قراءة الملف'}`);
+        }
       }
-    }
 
-    if (parsedBatch.length > 0) {
-      setAssets((prev) => {
-        const next = [...prev, ...parsedBatch];
-        setActiveIndex(prev.length);
-        return next;
-      });
-      setBasePolylinesMap((prev) => ({ ...prev, ...newBaseMap }));
-      setArchiveTagsInput(parsedBatch[0].format);
+      if (parsedBatch.length > 0) {
+        setAssets((prev) => {
+          const existingFingerprints = new Set(
+            prev.map((a) => `${a.fileName}|${Math.round(a.widthMm)}x${Math.round(a.heightMm)}|${a.format}`)
+          );
+          const uniqueBatch = parsedBatch.filter(
+            (a) => !existingFingerprints.has(`${a.fileName}|${Math.round(a.widthMm)}x${Math.round(a.heightMm)}|${a.format}`)
+          );
+          if (uniqueBatch.length === 0) return prev;
+          const next = [...prev, ...uniqueBatch];
+          setActiveIndex(prev.length);
+          return next;
+        });
+        setBasePolylinesMap((prev) => ({ ...prev, ...newBaseMap }));
+        setArchiveTagsInput(parsedBatch[0].format);
+      }
+      if (errors.length > 0) {
+        setErrorMessage(errors.join(' | '));
+      }
+    } finally {
+      setIsLoading(false);
+      isIngestingRef.current = false;
     }
-    if (errors.length > 0) {
-      setErrorMessage(errors.join(' | '));
-    }
-    setIsLoading(false);
   };
 
   const updateActiveVectorOptions = (patch: Partial<UniversalVectorEditOptions>) => {

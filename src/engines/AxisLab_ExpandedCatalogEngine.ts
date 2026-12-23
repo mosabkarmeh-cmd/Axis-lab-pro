@@ -90,11 +90,12 @@ function starPts(cx: number, cy: number, outerR: number, innerR: number, points:
   return pts;
 }
 
-function heartPts(cx: number, cy: number, w: number, h: number, segs = 64): [number, number][] {
+function heartPts(cx: number, cy: number, w: number, h: number, segs = 96): [number, number][] {
+  const n = Math.max(64, segs);
   const raw: [number, number][] = [];
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  for (let i = 0; i < segs; i++) {
-    const t = (i / segs) * Math.PI * 2;
+  for (let i = 0; i < n; i++) {
+    const t = (i / n) * Math.PI * 2;
     const x = 16 * Math.pow(Math.sin(t), 3);
     const y = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
     raw.push([x, y]);
@@ -113,22 +114,22 @@ function heartPts(cx: number, cy: number, w: number, h: number, segs = 64): [num
   ]);
 }
 
-function crescentPts(cx: number, cy: number, radius: number, thicknessRatio = 0.55, segs = 36): [number, number][] {
+function crescentPts(cx: number, cy: number, radius: number, thicknessRatio = 0.55, segs = 64): [number, number][] {
   const rOut = radius;
-  const shift = radius * Math.max(0.22, Math.min(0.75, thicknessRatio));
-  const rIn = radius * 0.84;
-  // Intersection angle between outer circle (0,0,rOut) and inner circle (shift,0,rIn)
+  const shift = radius * Math.max(0.24, Math.min(0.76, thicknessRatio));
+  const rIn = radius * 0.82;
+  // Exact intersection angle between outer circle (0,0,rOut) and inner circle (shift,0,rIn)
   const cosA = Math.max(-0.92, Math.min(0.92, (rOut * rOut + shift * shift - rIn * rIn) / (2 * rOut * shift)));
   const aOut = Math.acos(cosA);
   const pts: [number, number][] = [];
-  // Outer arc from aOut counter-clockwise around left side to 2*PI - aOut
+  // Outer arc from aOut around left side to 2*PI - aOut
   const startOut = aOut;
   const endOut = Math.PI * 2 - aOut;
   for (let i = 0; i <= segs; i++) {
     const a = startOut + (endOut - startOut) * (i / segs);
     pts.push([r3(cx + rOut * Math.cos(a)), r3(cy + rOut * Math.sin(a))]);
   }
-  // Inner arc back from bottom intersection to top intersection
+  // Exact inner arc back from top intersection to bottom intersection
   const pBotX = rOut * Math.cos(endOut);
   const pBotY = rOut * Math.sin(endOut);
   const pTopX = rOut * Math.cos(startOut);
@@ -147,14 +148,22 @@ function crescentPts(cx: number, cy: number, radius: number, thicknessRatio = 0.
 
 function scallopedPts(cx: number, cy: number, rx: number, ry: number, lobes: number, depthRatio = 0.14): [number, number][] {
   const n = Math.max(6, Math.round(lobes));
-  const steps = n * 10;
-  const pts: [number, number][] = [];
+  const depth = Math.max(0.05, Math.min(0.32, depthRatio));
+  const steps = Math.max(120, n * 16);
+  const raw: [number, number][] = [];
+  let maxX = 1e-4, maxY = 1e-4;
   for (let i = 0; i < steps; i++) {
     const a = (i / steps) * Math.PI * 2;
-    const wave = 1 - depthRatio * 0.5 + depthRatio * 0.5 * Math.cos(n * a);
-    pts.push([r3(cx + rx * wave * Math.cos(a)), r3(cy + ry * wave * Math.sin(a))]);
+    // Rounded floral petal wave: gentle broad crowns with smooth non-pinched valleys
+    const lobe = 0.5 + 0.5 * Math.cos(n * a);
+    const wave = 1 - depth + depth * Math.pow(lobe, 0.78);
+    const px = wave * Math.cos(a);
+    const py = wave * Math.sin(a);
+    raw.push([px, py]);
+    if (Math.abs(px) > maxX) maxX = Math.abs(px);
+    if (Math.abs(py) > maxY) maxY = Math.abs(py);
   }
-  return pts;
+  return raw.map(([px, py]) => [r3(cx + (px / maxX) * rx), r3(cy + (py / maxY) * ry)]);
 }
 
 function cloudPts(cx: number, cy: number, w: number, h: number): [number, number][] {
@@ -244,19 +253,264 @@ function teardropPts(cx: number, cy: number, w: number, h: number, segs = 48): [
   return pts;
 }
 
-function butterflyPts(cx: number, cy: number, w: number, h: number, segs = 96): [number, number][] {
-  const raw: [number, number][] = [];
-  let maxX = 1e-4, maxY = 1e-4;
-  for (let i = 0; i < segs; i++) {
-    const t = (i / segs) * Math.PI * 2;
-    const r = Math.exp(Math.sin(t)) - 2 * Math.cos(4 * t) + Math.pow(Math.sin((2 * t - Math.PI) / 24), 5);
-    const x = r * Math.cos(t);
-    const y = -r * Math.sin(t);
-    raw.push([x, y]);
-    maxX = Math.max(maxX, Math.abs(x));
-    maxY = Math.max(maxY, Math.abs(y));
+function butterflyPts(cx: number, cy: number, w: number, h: number, segs = 128): [number, number][] {
+  // Exact bilateral symmetric laser-cut butterfly built from 4 smooth cubic Bezier arcs per wing
+  // (guaranteed zero self-intersections, upright orientation, crisp forewing/hindwing waist).
+  const cubic = (
+    p0: [number, number],
+    p1: [number, number],
+    p2: [number, number],
+    p3: [number, number],
+    steps: number,
+    includeStart: boolean
+  ): [number, number][] => {
+    const out: [number, number][] = [];
+    for (let i = includeStart ? 0 : 1; i <= steps; i++) {
+      const t = i / steps;
+      const u = 1 - t;
+      out.push([
+        u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0],
+        u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1],
+      ]);
+    }
+    return out;
+  };
+  const perSeg = Math.max(12, Math.round(segs / 8));
+  const rightSide: [number, number][] = [
+    // Head crown curving to upper forewing shoulder
+    ...cubic([0, -0.34], [0.16, -0.58], [0.56, -1.04], [0.94, -0.84], perSeg, true),
+    // Outer forewing sweeping smoothly to wing waist
+    ...cubic([0.94, -0.84], [1.14, -0.68], [0.98, -0.08], [0.46, 0.04], perSeg, false),
+    // Upper hindwing lobe
+    ...cubic([0.46, 0.04], [0.84, 0.14], [0.88, 0.62], [0.54, 0.84], perSeg, false),
+    // Lower hindwing curving cleanly to abdomen tip
+    ...cubic([0.54, 0.84], [0.28, 1.00], [0.09, 0.84], [0, 0.62], perSeg, false),
+  ];
+  const full: [number, number][] = [...rightSide];
+  for (let i = rightSide.length - 2; i >= 1; i--) {
+    full.push([-rightSide[i][0], rightSide[i][1]]);
   }
-  return raw.map(([x, y]) => [r3(cx + (x / maxX) * (w * 0.5)), r3(cy + (y / maxY) * (h * 0.5))]);
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const [x, y] of full) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const rw = Math.max(1e-4, maxX - minX);
+  const rh = Math.max(1e-4, maxY - minY);
+  const midX = (minX + maxX) * 0.5;
+  const midY = (minY + maxY) * 0.5;
+  return full.map(([x, y]) => [
+    r3(cx + ((x - midX) / rw) * w),
+    r3(cy + ((y - midY) / rh) * h),
+  ]);
+}
+
+function isPointInPolygon(px: number, py: number, poly: [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0], yi = poly[i][1];
+    const xj = poly[j][0], yj = poly[j][1];
+    if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function distPointToSeg(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax, dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-12) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+function minDistToPolygon(px: number, py: number, poly: [number, number][]): number {
+  let best = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    const d = distPointToSeg(px, py, a[0], a[1], b[0], b[1]);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+function polygonCentroid(poly: [number, number][]): [number, number] {
+  let area = 0, cx = 0, cy = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const [x1, y1] = poly[i];
+    const [x2, y2] = poly[(i + 1) % poly.length];
+    const cross = x1 * y2 - x2 * y1;
+    area += cross;
+    cx += (x1 + x2) * cross;
+    cy += (y1 + y2) * cross;
+  }
+  area *= 0.5;
+  if (Math.abs(area) < 1e-4) {
+    let sx = 0, sy = 0;
+    for (const [x, y] of poly) { sx += x; sy += y; }
+    return [sx / Math.max(1, poly.length), sy / Math.max(1, poly.length)];
+  }
+  return [cx / (6 * area), cy / (6 * area)];
+}
+
+/**
+ * Returns all positive ray-segment intersection distances `t > 0` from `(ox, oy)` along `(dx, dy)`.
+ */
+function rayPolygonDistances(ox: number, oy: number, angleRad: number, poly: [number, number][]): number[] {
+  const dx = Math.cos(angleRad);
+  const dy = Math.sin(angleRad);
+  const hits: number[] = [];
+  for (let i = 0; i < poly.length; i++) {
+    const [ax, ay] = poly[i];
+    const [bx, by] = poly[(i + 1) % poly.length];
+    const ex = bx - ax, ey = by - ay;
+    const denom = dx * ey - dy * ex;
+    if (Math.abs(denom) < 1e-9) continue;
+    const qpx = ax - ox, qpy = ay - oy;
+    const t = (qpx * ey - qpy * ex) / denom;
+    const u = (qpx * dy - qpy * dx) / denom;
+    if (t >= 0 && u >= -1e-6 && u <= 1 + 1e-6) {
+      hits.push(t);
+    }
+  }
+  hits.sort((a, b) => a - b);
+  // Dedupe near-identical vertex hits
+  const out: number[] = [];
+  for (const h of hits) {
+    if (out.length === 0 || h - out[out.length - 1] > 1e-3) out.push(h);
+  }
+  return out;
+}
+
+function isCircleStrictlyInShape(
+  px: number,
+  py: number,
+  r: number,
+  outerPoly: [number, number][],
+  innerPoly: [number, number][] | null,
+  minEdgeGap = 1.6
+): boolean {
+  if (!isPointInPolygon(px, py, outerPoly)) return false;
+  if (minDistToPolygon(px, py, outerPoly) < r + minEdgeGap) return false;
+  if (innerPoly) {
+    if (isPointInPolygon(px, py, innerPoly)) return false;
+    if (minDistToPolygon(px, py, innerPoly) < r + minEdgeGap) return false;
+  }
+  return true;
+}
+
+/**
+ * Anchors a candidate hole/cutout coordinate strictly inside `outerPoly` (and outside `innerPoly`
+ * when the shape is a hollow frame) by pulling along its radial ray toward the shape centroid/center.
+ */
+function anchorPointInsideShape(
+  targetX: number,
+  targetY: number,
+  centerX: number,
+  centerY: number,
+  radius: number,
+  outerPoly: [number, number][],
+  innerPoly: [number, number][] | null = null,
+  minEdgeGap = 1.6
+): [number, number] | null {
+  if (isCircleStrictlyInShape(targetX, targetY, radius, outerPoly, innerPoly, minEdgeGap)) {
+    return [r3(targetX), r3(targetY)];
+  }
+  const angle = Math.atan2(targetY - centerY, targetX - centerX);
+  const outerHits = rayPolygonDistances(centerX, centerY, angle, outerPoly);
+  const innerHits = innerPoly ? rayPolygonDistances(centerX, centerY, angle, innerPoly) : [];
+
+  // Search inward from the farthest outer boundary crossing along the target angle
+  if (outerHits.length >= 1) {
+    const maxT = outerHits[outerHits.length - 1];
+    const minT = innerHits.length >= 1 ? innerHits[innerHits.length - 1] : 0;
+    const steps = 40;
+    let bestPt: [number, number] | null = null;
+    let bestDist = Infinity;
+    for (let s = 0; s <= steps; s++) {
+      const t = minT + (maxT - minT) * (1 - s / steps);
+      const px = centerX + t * Math.cos(angle);
+      const py = centerY + t * Math.sin(angle);
+      if (isCircleStrictlyInShape(px, py, radius, outerPoly, innerPoly, minEdgeGap)) {
+        const d = Math.hypot(px - targetX, py - targetY);
+        if (d < bestDist) {
+          bestDist = d;
+          bestPt = [r3(px), r3(py)];
+        }
+        // First valid point closest to outer edge when pulling from outside
+        break;
+      }
+    }
+    if (bestPt) return bestPt;
+  }
+
+  // Fallback: pull toward true area centroid
+  const [cX, cY] = polygonCentroid(outerPoly);
+  if (isCircleStrictlyInShape(cX, cY, radius, outerPoly, innerPoly, minEdgeGap)) {
+    return [r3(cX), r3(cY)];
+  }
+  return null;
+}
+
+/**
+ * Computes evenly distributed points strictly centered inside the solid band between
+ * `outerPoly` and `innerPoly` along rays cast from `(centerX, centerY)`.
+ * Automatically shrinks feature radius if needed so adjacent cutouts stay separated and
+ * inside the band for any requested count.
+ */
+function distributeFeaturesInFrameBand(
+  count: number,
+  centerX: number,
+  centerY: number,
+  outerPoly: [number, number][],
+  innerPoly: [number, number][],
+  desiredR: number,
+  minEdgeGap = 1.6,
+  startAngle = -Math.PI / 2
+): { cx: number; cy: number; r: number }[] {
+  const n = Math.max(1, Math.round(count));
+  const raw: { cx: number; cy: number; maxR: number }[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = startAngle + (i / n) * Math.PI * 2;
+    const oHits = rayPolygonDistances(centerX, centerY, a, outerPoly);
+    const iHits = rayPolygonDistances(centerX, centerY, a, innerPoly);
+    if (oHits.length === 0 || iHits.length === 0) continue;
+    const rOut = oHits[oHits.length - 1];
+    const rIn = iHits[0];
+    if (rOut <= rIn + minEdgeGap * 2) continue;
+    const midR = (rOut + rIn) * 0.5;
+    const px = centerX + midR * Math.cos(a);
+    const py = centerY + midR * Math.sin(a);
+    const dOut = minDistToPolygon(px, py, outerPoly);
+    const dIn = minDistToPolygon(px, py, innerPoly);
+    const localMaxR = Math.min(dOut, dIn) - minEdgeGap;
+    if (localMaxR > 0.9 && isPointInPolygon(px, py, outerPoly) && !isPointInPolygon(px, py, innerPoly)) {
+      raw.push({ cx: px, cy: py, maxR: localMaxR });
+    }
+  }
+  if (raw.length === 0) return [];
+  // Also enforce neighbor spacing so higher cutout counts never overlap each other
+  let minNeighborDist = Infinity;
+  for (let i = 0; i < raw.length; i++) {
+    const a = raw[i];
+    const b = raw[(i + 1) % raw.length];
+    if (raw.length > 1) {
+      const d = Math.hypot(b.cx - a.cx, b.cy - a.cy);
+      if (d < minNeighborDist) minNeighborDist = d;
+    }
+  }
+  const spacingCapR = Number.isFinite(minNeighborDist) ? (minNeighborDist - minEdgeGap) * 0.5 : desiredR;
+  return raw
+    .map((p) => ({
+      cx: r3(p.cx),
+      cy: r3(p.cy),
+      r: r3(Math.min(desiredR, p.maxR, Math.max(0.8, spacingCapR))),
+    }))
+    .filter((p) => p.r >= 1.2 && isCircleStrictlyInShape(p.cx, p.cy, p.r, outerPoly, innerPoly, minEdgeGap * 0.85));
 }
 
 function leafPts(cx: number, cy: number, w: number, h: number, segs = 32): [number, number][] {
@@ -1682,10 +1936,13 @@ export class ExpandedCatalogEngines {
       for (let gc = 0; gc < gridCols; gc++) {
         const cx = gc * (W + gap) + W * 0.5;
         const cy = gr * (H + gap) + H * 0.5;
-        paths.push({ layer: 'CUT', points: buildSingleShape(cx, cy, W, H), closed: true });
+        const outerPoly = buildSingleShape(cx, cy, W, H);
+        paths.push({ layer: 'CUT', points: outerPoly, closed: true });
 
+        let innerPoly: [number, number][] | null = null;
         if (frameOffset >= 3 && W - frameOffset * 2 >= 14 && H - frameOffset * 2 >= 14) {
-          paths.push({ layer: 'CUT', points: buildSingleShape(cx, cy, W - frameOffset * 2, H - frameOffset * 2), closed: true });
+          innerPoly = buildSingleShape(cx, cy, W - frameOffset * 2, H - frameOffset * 2);
+          paths.push({ layer: 'CUT', points: innerPoly, closed: true });
         }
         if (scoreBorder && W >= 24 && H >= 24) {
           const inset = Math.max(4, Math.min(10, Math.min(W, H) * 0.08));
@@ -1693,15 +1950,35 @@ export class ExpandedCatalogEngines {
         }
 
         const hr = holeDiam * 0.5;
+        const [shapeCx, shapeCy] = polygonCentroid(outerPoly);
+        const holeEdgeGap = Math.max(1.5, Math.min(3.5, Math.min(W, H) * 0.025));
+
+        const addAnchoredHole = (tx: number, ty: number) => {
+          const safe = anchorPointInsideShape(tx, ty, shapeCx, shapeCy, hr, outerPoly, innerPoly, holeEdgeGap);
+          if (safe) {
+            paths.push({ layer: 'CUT', points: circlePts(safe[0], safe[1], hr, 24), closed: true });
+          }
+        };
+
         if (holeCount.includes('1') || holeCount.includes('علوي')) {
-          paths.push({ layer: 'CUT', points: circlePts(cx, cy - H * 0.5 + hr + 5, hr, 24), closed: true });
+          addAnchoredHole(shapeCx, cy - H * 0.5 + hr + 5);
         } else if (holeCount.includes('2')) {
-          paths.push({ layer: 'CUT', points: circlePts(cx - W * 0.34, cy - H * 0.36, hr, 24), closed: true });
-          paths.push({ layer: 'CUT', points: circlePts(cx + W * 0.34, cy - H * 0.36, hr, 24), closed: true });
+          addAnchoredHole(shapeCx - W * 0.28, cy - H * 0.34);
+          addAnchoredHole(shapeCx + W * 0.28, cy - H * 0.34);
         } else if (holeCount.includes('4')) {
-          for (const sx of [-1, 1]) {
-            for (const sy of [-1, 1]) {
-              paths.push({ layer: 'CUT', points: circlePts(cx + sx * (W * 0.36), cy + sy * (H * 0.36), hr, 24), closed: true });
+          if (innerPoly) {
+            const bandHoles = distributeFeaturesInFrameBand(4, shapeCx, shapeCy, outerPoly, innerPoly, hr, holeEdgeGap, -Math.PI * 0.75);
+            for (const bh of bandHoles) {
+              paths.push({ layer: 'CUT', points: circlePts(bh.cx, bh.cy, bh.r, 24), closed: true });
+            }
+          } else {
+            const angles = [-Math.PI * 0.75, -Math.PI * 0.25, Math.PI * 0.25, Math.PI * 0.75];
+            for (const a of angles) {
+              const hits = rayPolygonDistances(shapeCx, shapeCy, a, outerPoly);
+              if (hits.length > 0) {
+                const dist = Math.max(0, hits[hits.length - 1] - hr - Math.max(holeEdgeGap, Math.min(W, H) * 0.06));
+                addAnchoredHole(shapeCx + Math.cos(a) * dist, shapeCy + Math.sin(a) * dist);
+              }
             }
           }
         }
@@ -1739,33 +2016,42 @@ export class ExpandedCatalogEngines {
       return roundedRectPts(cx - sw * 0.5, cy - sh * 0.5, sw, sh, 8);
     };
 
-    paths.push({ layer: 'CUT', points: makeLoop(W, H), closed: true });
-    paths.push({ layer: 'CUT', points: makeLoop(iw, ih), closed: true });
+    const outerLoop = makeLoop(W, H);
+    const innerLoop = makeLoop(iw, ih);
+    paths.push({ layer: 'CUT', points: outerLoop, closed: true });
+    paths.push({ layer: 'CUT', points: innerLoop, closed: true });
+
+    const accentCount = Math.max(4, Math.min(24, Math.round(Number(params.accentCount) || 4)));
+    const frameEdgeGap = Math.max(1.8, Math.min(4.0, border * 0.14));
 
     if (accent.includes('مزدوج') || accent.includes('Score')) {
       paths.push({ layer: 'SCORE', points: makeLoop(W - border * 0.65, H - border * 0.65), closed: true });
       paths.push({ layer: 'SCORE', points: makeLoop(W - border * 1.35, H - border * 1.35), closed: true });
     } else if (accent.includes('نجمات') || accent.includes('Stars')) {
-      const r = Math.min(border * 0.34, 8);
-      for (const sx of [-1, 1]) {
-        for (const sy of [-1, 1]) {
-          paths.push({ layer: 'CUT', points: starPts(cx + sx * (W * 0.5 - border * 0.5), cy + sy * (H * 0.5 - border * 0.5), r, r * 0.44, 6), closed: true });
-        }
+      const desiredR = Math.min(border * 0.34, 8);
+      const startAngle = accentCount === 4 ? -Math.PI * 0.75 : -Math.PI * 0.5;
+      const placed = distributeFeaturesInFrameBand(accentCount, cx, cy, outerLoop, innerLoop, desiredR, frameEdgeGap, startAngle);
+      for (const p of placed) {
+        paths.push({ layer: 'CUT', points: starPts(p.cx, p.cy, p.r, p.r * 0.44, 6), closed: true });
       }
     } else if (accent.includes('ثقوب') || accent.includes('Circles')) {
-      const r = Math.min(border * 0.28, 6);
-      for (const sx of [-1, 1]) {
-        for (const sy of [-1, 1]) {
-          paths.push({ layer: 'CUT', points: circlePts(cx + sx * (W * 0.5 - border * 0.5), cy + sy * (H * 0.5 - border * 0.5), r, 24), closed: true });
-        }
+      const desiredR = Math.min(border * 0.28, 6);
+      const startAngle = accentCount === 4 ? -Math.PI * 0.75 : -Math.PI * 0.5;
+      const placed = distributeFeaturesInFrameBand(accentCount, cx, cy, outerLoop, innerLoop, desiredR, frameEdgeGap, startAngle);
+      for (const p of placed) {
+        paths.push({ layer: 'CUT', points: circlePts(p.cx, p.cy, p.r, 24), closed: true });
       }
     }
 
+    const hangR = Math.min(2.5, Math.max(1.5, border * 0.18));
     if (hangHoles === 1) {
-      paths.push({ layer: 'CUT', points: circlePts(cx, border * 0.5, 2.5, 20), closed: true });
+      const safe = anchorPointInsideShape(cx, border * 0.5, cx, cy, hangR, outerLoop, innerLoop, frameEdgeGap);
+      if (safe) paths.push({ layer: 'CUT', points: circlePts(safe[0], safe[1], hangR, 20), closed: true });
     } else if (hangHoles === 2) {
-      paths.push({ layer: 'CUT', points: circlePts(cx - iw * 0.35, border * 0.5, 2.5, 20), closed: true });
-      paths.push({ layer: 'CUT', points: circlePts(cx + iw * 0.35, border * 0.5, 2.5, 20), closed: true });
+      const leftSafe = anchorPointInsideShape(cx - iw * 0.32, border * 0.5, cx, cy, hangR, outerLoop, innerLoop, frameEdgeGap);
+      const rightSafe = anchorPointInsideShape(cx + iw * 0.32, border * 0.5, cx, cy, hangR, outerLoop, innerLoop, frameEdgeGap);
+      if (leftSafe) paths.push({ layer: 'CUT', points: circlePts(leftSafe[0], leftSafe[1], hangR, 20), closed: true });
+      if (rightSafe) paths.push({ layer: 'CUT', points: circlePts(rightSafe[0], rightSafe[1], hangR, 20), closed: true });
     }
 
     let partsCount = 1;
@@ -1818,34 +2104,41 @@ export class ExpandedCatalogEngines {
       const cy = row * (D + gap) + R;
       maxY = Math.max(maxY, cy + R);
 
-      paths.push({ layer: 'CUT', points: makeCoasterOuter(cx, cy, R), closed: true });
-      paths.push({ layer: 'SCORE', points: makeCoasterOuter(cx, cy, innerR), closed: true });
+      const outerPoly = makeCoasterOuter(cx, cy, R);
+      const innerPoly = makeCoasterOuter(cx, cy, innerR);
+      paths.push({ layer: 'CUT', points: outerPoly, closed: true });
+      paths.push({ layer: 'SCORE', points: innerPoly, closed: true });
+
+      // Compute safe inscribed radius inside the ACTUAL coaster shape (prevents overflow on Hex/Octagon/Scallop)
+      const safeCoasterR = Math.max(8, minDistToPolygon(cx, cy, innerPoly));
 
       if (motif.includes('دوائر') || motif.includes('Concentric')) {
         const rings = Math.max(3, Math.min(8, Math.round(density * 0.5)));
         for (let k = 1; k <= rings; k++) {
-          paths.push({ layer: k % 2 === 0 ? 'CUT' : 'SCORE', points: circlePts(cx, cy, (innerR * k) / (rings + 1), 40), closed: true });
+          paths.push({ layer: k % 2 === 0 ? 'CUT' : 'SCORE', points: circlePts(cx, cy, (safeCoasterR * k) / (rings + 1), 40), closed: true });
         }
       } else if (motif.includes('أشعة') || motif.includes('Sunburst')) {
         const rays = Math.max(6, density);
         for (let k = 0; k < rays; k++) {
           const a = (k / rays) * Math.PI * 2;
-          const x1 = cx + innerR * 0.25 * Math.cos(a);
-          const y1 = cy + innerR * 0.25 * Math.sin(a);
-          const x2 = cx + innerR * 0.92 * Math.cos(a);
-          const y2 = cy + innerR * 0.92 * Math.sin(a);
+          const hits = rayPolygonDistances(cx, cy, a, innerPoly);
+          const maxLen = hits.length > 0 ? hits[0] * 0.92 : safeCoasterR * 0.92;
+          const x1 = cx + Math.min(safeCoasterR * 0.25, maxLen * 0.3) * Math.cos(a);
+          const y1 = cy + Math.min(safeCoasterR * 0.25, maxLen * 0.3) * Math.sin(a);
+          const x2 = cx + maxLen * Math.cos(a);
+          const y2 = cy + maxLen * Math.sin(a);
           paths.push({ layer: 'SCORE', points: [[r3(x1), r3(y1)], [r3(x2), r3(y2)]], closed: false });
         }
-        paths.push({ layer: 'CUT', points: starPts(cx, cy, innerR * 0.42, innerR * 0.2, rays), closed: true });
+        paths.push({ layer: 'CUT', points: starPts(cx, cy, safeCoasterR * 0.42, safeCoasterR * 0.2, rays), closed: true });
       } else if (motif.includes('نحل') || motif.includes('Honeycomb')) {
-        const cellR = Math.max(5.5, (innerR * 1.4) / Math.max(4, density * 0.55));
+        const cellR = Math.max(5.5, (safeCoasterR * 1.4) / Math.max(4, density * 0.55));
         const dx = cellR * 1.65;
         const dy = cellR * Math.sqrt(3) * 0.95;
-        for (let gy = -4; gy <= 4; gy++) {
-          for (let gx = -4; gx <= 4; gx++) {
+        for (let gy = -5; gy <= 5; gy++) {
+          for (let gx = -5; gx <= 5; gx++) {
             const hx = cx + gx * dx;
             const hy = cy + gy * dy + (Math.abs(gx) % 2 === 1 ? dy * 0.5 : 0);
-            if (Math.hypot(hx - cx, hy - cy) + cellR * 0.85 <= innerR) {
+            if (isCircleStrictlyInShape(hx, hy, cellR * 0.78, innerPoly, null, 1.5)) {
               paths.push({ layer: 'CUT', points: regularPolyPts(hx, hy, cellR * 0.78, 6, 0), closed: true });
             }
           }
@@ -1853,20 +2146,20 @@ export class ExpandedCatalogEngines {
       } else if (motif.includes('موج') || motif.includes('Waves')) {
         const lines = Math.max(4, Math.min(10, Math.round(density * 0.6)));
         for (let l = 0; l < lines; l++) {
-          const yOff = -innerR * 0.72 + (l / Math.max(1, lines - 1)) * (innerR * 1.44);
-          const chord = Math.sqrt(Math.max(0, innerR * innerR - yOff * yOff)) * 0.92;
+          const yOff = -safeCoasterR * 0.72 + (l / Math.max(1, lines - 1)) * (safeCoasterR * 1.44);
+          const chord = Math.sqrt(Math.max(0, safeCoasterR * safeCoasterR - yOff * yOff)) * 0.9;
           if (chord < 8) continue;
           const pts: [number, number][] = [];
           for (let s = 0; s <= 24; s++) {
             const u = s / 24;
-            pts.push([r3(cx - chord + u * chord * 2), r3(cy + yOff + Math.sin(u * Math.PI * 4) * 3.5)]);
+            pts.push([r3(cx - chord + u * chord * 2), r3(cy + yOff + Math.sin(u * Math.PI * 4) * Math.min(3.5, safeCoasterR * 0.1))]);
           }
           paths.push({ layer: 'SCORE', points: pts, closed: false });
         }
       } else if (motif.includes('شبكي') || motif.includes('Lattice')) {
-        const step = Math.max(8, (innerR * 2) / Math.max(4, density * 0.65));
-        for (let k = -innerR + step * 0.6; k < innerR; k += step) {
-          const span = Math.sqrt(Math.max(0, innerR * innerR - k * k)) * 0.92;
+        const step = Math.max(8, (safeCoasterR * 2) / Math.max(4, density * 0.65));
+        for (let k = -safeCoasterR + step * 0.6; k < safeCoasterR; k += step) {
+          const span = Math.sqrt(Math.max(0, safeCoasterR * safeCoasterR - k * k)) * 0.92;
           paths.push({ layer: 'SCORE', points: [[r3(cx - span), r3(cy + k)], [r3(cx + span), r3(cy + k)]], closed: false });
           paths.push({ layer: 'SCORE', points: [[r3(cx + k), r3(cy - span)], [r3(cx + k), r3(cy + span)]], closed: false });
         }

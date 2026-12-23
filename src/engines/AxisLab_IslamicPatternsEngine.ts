@@ -154,7 +154,8 @@ export type IslamicPatternType =
   | 'SixPointGeometricStar'
   | 'TenPointMamlukStar'
   | 'InterlacedJaliLattice'
-  | 'SixteenPointShamsa';
+  | 'SixteenPointShamsa'
+  | 'BreathOfCompassionate';
 
 export type FloralKhatamSubPart = 'core' | 'petal' | 'diamond' | 'cross';
 
@@ -360,9 +361,112 @@ function clipPolygonByConvexBoundary(
   }
 
   if (output.length < 3) return [];
-  const area = Math.abs(signedPolygonArea(output));
+  const cleanSimple = extractLargestSimpleLoop(output);
+  if (cleanSimple.length < 3) return [];
+  const area = Math.abs(signedPolygonArea(cleanSimple));
   if (area < 0.75) return [];
-  return output;
+  return cleanSimple;
+}
+
+/**
+ * Splits a pinched / figure-8 polygon (such as a concave star clipped against a curved arch)
+ * at repeated vertices or proper edge crossings, returning the largest simple non-self-intersecting loop.
+ */
+function extractLargestSimpleLoop(rawPts: [number, number][]): [number, number][] {
+  let pts = dedupeSequentialPoints(rawPts);
+  if (pts.length < 3) return [];
+
+  const splitOnRepeatedVertex = (poly: [number, number][]): [number, number][][] => {
+    const n = poly.length;
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 2; j < n; j++) {
+        if (i === 0 && j === n - 1) continue;
+        if (Math.hypot(poly[i][0] - poly[j][0], poly[i][1] - poly[j][1]) < 1e-3) {
+          const loopA = dedupeSequentialPoints(poly.slice(i, j));
+          const loopB = dedupeSequentialPoints([...poly.slice(j), ...poly.slice(0, i)]);
+          return [
+            ...(loopA.length >= 3 ? splitOnRepeatedVertex(loopA) : []),
+            ...(loopB.length >= 3 ? splitOnRepeatedVertex(loopB) : []),
+          ];
+        }
+      }
+    }
+    return [poly];
+  };
+
+  const splitOnCrossing = (poly: [number, number][], depth: number): [number, number][][] => {
+    if (depth > 8 || poly.length < 4) return [poly];
+    const n = poly.length;
+    const cross = (o: [number, number], a: [number, number], b: [number, number]) =>
+      (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    for (let i = 0; i < n; i++) {
+      const a = poly[i];
+      const b = poly[(i + 1) % n];
+      for (let j = i + 2; j < n; j++) {
+        if (i === 0 && j === n - 1) continue;
+        const c = poly[j];
+        const d = poly[(j + 1) % n];
+        const d1 = cross(c, d, a);
+        const d2 = cross(c, d, b);
+        const d3 = cross(a, b, c);
+        const d4 = cross(a, b, d);
+        if (
+          ((d1 > 1e-5 && d2 < -1e-5) || (d1 < -1e-5 && d2 > 1e-5)) &&
+          ((d3 > 1e-5 && d4 < -1e-5) || (d3 < -1e-5 && d4 > 1e-5))
+        ) {
+          const denom = (b[0] - a[0]) * (d[1] - c[1]) - (b[1] - a[1]) * (d[0] - c[0]);
+          if (Math.abs(denom) < EPS) continue;
+          const t = ((c[0] - a[0]) * (d[1] - c[1]) - (c[1] - a[1]) * (d[0] - c[0])) / denom;
+          const ip: [number, number] = [cleanCoord(a[0] + t * (b[0] - a[0])), cleanCoord(a[1] + t * (b[1] - a[1]))];
+          const loopA = dedupeSequentialPoints([ip, ...poly.slice(i + 1, j + 1)]);
+          const loopB = dedupeSequentialPoints([ip, ...poly.slice(j + 1), ...poly.slice(0, i + 1)]);
+          return [
+            ...(loopA.length >= 3 ? splitOnCrossing(loopA, depth + 1) : []),
+            ...(loopB.length >= 3 ? splitOnCrossing(loopB, depth + 1) : []),
+          ];
+        }
+      }
+    }
+    return [poly];
+  };
+
+  let candidates: [number, number][][] = [];
+  for (const r of splitOnRepeatedVertex(pts)) {
+    candidates.push(...splitOnCrossing(r, 0));
+  }
+  candidates = candidates.filter((c) => {
+    if (c.length < 3 || Math.abs(signedPolygonArea(c)) < 0.75) return false;
+    // Reject degenerate/pinched sliver loops where a vertex sits within 0.015mm of a non-adjacent edge
+    const cn = c.length;
+    for (let i = 0; i < cn; i++) {
+      const p = c[i];
+      for (let j = 0; j < cn; j++) {
+        if (j === i || (j + 1) % cn === i) continue;
+        const a = c[j];
+        const b = c[(j + 1) % cn];
+        const abx = b[0] - a[0];
+        const aby = b[1] - a[1];
+        const ab2 = abx * abx + aby * aby;
+        if (ab2 < 1e-8) continue;
+        const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * abx + (p[1] - a[1]) * aby) / ab2));
+        if (Math.hypot(p[0] - (a[0] + t * abx), p[1] - (a[1] + t * aby)) < 0.015) {
+          return false;
+        }
+      }
+    }
+    return true;
+  });
+  if (candidates.length === 0) return [];
+  let best = candidates[0];
+  let bestArea = Math.abs(signedPolygonArea(best));
+  for (let i = 1; i < candidates.length; i++) {
+    const a = Math.abs(signedPolygonArea(candidates[i]));
+    if (a > bestArea) {
+      best = candidates[i];
+      bestArea = a;
+    }
+  }
+  return ensureCCW(best);
 }
 
 function buildClosedModel(points: [number, number][], m: typeof makerjs = makerjs): IModel | null {
@@ -409,6 +513,15 @@ export function resolvePatternType(raw?: string): IslamicPatternType {
   if (r.includes('TenPointMamlukStar') || r.includes('عشرية') || r.includes('مملوكية')) return 'TenPointMamlukStar';
   if (r.includes('InterlacedJaliLattice') || r.includes('مشربية جالي')) return 'InterlacedJaliLattice';
   if (r.includes('SixteenPointShamsa') || r.includes('شمسة') || r.includes('16')) return 'SixteenPointShamsa';
+  if (
+    r.includes('BreathOfCompassionate') ||
+    r.includes('نفس الرحمن') ||
+    r.includes('قصر الحمراء') ||
+    r.includes('Alhambra') ||
+    r.includes('Nasrid')
+  ) {
+    return 'BreathOfCompassionate';
+  }
   return 'FourPatternsShowcase';
 }
 
@@ -537,6 +650,107 @@ function buildFloralKhatamUnitFaces(
   }
 
   return faces;
+}
+
+type BreathOfCompassionateSubPart = 'star' | 'cross' | 'petal' | 'dart';
+
+/**
+ * Exact planar partition of a square unit cell into the classic Alhambra / Nasrid
+ * "Breath of the Compassionate" (Nafas ar-Rahman) tessellation:
+ * 1 central 8-point star, 4 axial half-cross spears (forming full breathing crosses
+ * across cell seams), 8 concave almond petals, and 8 corner rosette darts.
+ * Every interior edge is shared cleanly with exact area conservation (sum = cellSize^2).
+ */
+function buildBreathOfCompassionateUnitFaces(
+  cx: number,
+  cy: number,
+  cellSize: number
+): {
+  cutFaces: { part: BreathOfCompassionateSubPart; points: [number, number][] }[];
+  scoreRings: [number, number][][];
+} {
+  const h = cellSize * 0.5;
+  const rOuter = h * 0.54;
+  const rInner = h * 0.30;
+  const edgeNeck = h * 0.32;
+  const diagAnchor = h * 0.72;
+  const qX = h * 0.78;
+  const qY = h * 0.28;
+
+  const c22 = Math.cos(Math.PI / 8);
+  const s22 = Math.sin(Math.PI / 8);
+
+  const rotK = (lx: number, ly: number, k: number): [number, number] => {
+    let rx = lx;
+    let ry = ly;
+    if (k === 1) {
+      rx = -ly;
+      ry = lx;
+    } else if (k === 2) {
+      rx = -lx;
+      ry = -ly;
+    } else if (k === 3) {
+      rx = ly;
+      ry = -lx;
+    }
+    return [cleanCoord(cx + rx), cleanCoord(cy + ry)];
+  };
+
+  const cutFaces: { part: BreathOfCompassionateSubPart; points: [number, number][] }[] = [];
+
+  // 1. Central 8-point Rub el-Hizb star
+  const starPts = build8PointStarVertices(cx, cy, rOuter, rInner);
+  cutFaces.push({ part: 'star', points: ensureCCW(starPts) });
+
+  // Local quadrant anchor points (D4 symmetry)
+  const S0: [number, number] = [rOuter, 0];
+  const S1: [number, number] = [rInner * c22, rInner * s22];
+  const S2: [number, number] = [rOuter * Math.SQRT1_2, rOuter * Math.SQRT1_2];
+  const S3: [number, number] = [rInner * s22, rInner * c22];
+  const S4: [number, number] = [0, rOuter];
+  const E1: [number, number] = [h, edgeNeck];
+  const E1n: [number, number] = [h, -edgeNeck];
+  const N1: [number, number] = [edgeNeck, h];
+  const Q: [number, number] = [qX, qY];
+  const Qn: [number, number] = [qX, -qY];
+  const Qup: [number, number] = [qY, qX];
+  const P: [number, number] = [diagAnchor, diagAnchor];
+  const C: [number, number] = [h, h];
+
+  const outerStrapRing: [number, number][] = [];
+
+  for (let k = 0; k < 4; k++) {
+    // 2. Axial half-cross spear (meets neighboring cell's spear across the seam)
+    cutFaces.push({
+      part: 'cross',
+      points: ensureCCW([rotK(S0[0], S0[1], k), rotK(Qn[0], Qn[1], k), rotK(E1n[0], E1n[1], k), rotK(E1[0], E1[1], k), rotK(Q[0], Q[1], k)])
+    });
+
+    // 3. Pair of symmetric Nasrid almond petals
+    cutFaces.push({
+      part: 'petal',
+      points: ensureCCW([rotK(S0[0], S0[1], k), rotK(Q[0], Q[1], k), rotK(P[0], P[1], k), rotK(S2[0], S2[1], k), rotK(S1[0], S1[1], k)])
+    });
+    cutFaces.push({
+      part: 'petal',
+      points: ensureCCW([rotK(S2[0], S2[1], k), rotK(P[0], P[1], k), rotK(Qup[0], Qup[1], k), rotK(S4[0], S4[1], k), rotK(S3[0], S3[1], k)])
+    });
+
+    // 4. Pair of corner rosette darts (converge into 8-petal rosettes at grid corners)
+    cutFaces.push({
+      part: 'dart',
+      points: ensureCCW([rotK(E1[0], E1[1], k), rotK(C[0], C[1], k), rotK(P[0], P[1], k), rotK(Q[0], Q[1], k)])
+    });
+    cutFaces.push({
+      part: 'dart',
+      points: ensureCCW([rotK(C[0], C[1], k), rotK(N1[0], N1[1], k), rotK(Qup[0], Qup[1], k), rotK(P[0], P[1], k)])
+    });
+
+    // Scalloped octagonal strapwork score collar linking shoulders and diagonal anchors
+    outerStrapRing.push(rotK(Q[0], Q[1], k), rotK(P[0], P[1], k), rotK(Qup[0], Qup[1], k));
+  }
+
+  return { cutFaces, scoreRings: [outerStrapRing] };
 }
 
 /**
@@ -1017,6 +1231,22 @@ export const PatternLibrary: Record<
       'Rectangle',
       m
     );
+  },
+
+  BreathOfCompassionate(size: number, m: typeof makerjs = makerjs, webThickness = MIN_UNIFIED_WEB_THICKNESS): IModel {
+    const models: { [id: string]: IModel } = {};
+    const { cutFaces, scoreRings } = buildBreathOfCompassionateUnitFaces(0, 0, size);
+    const halfWeb = Math.max(0, (Number(webThickness ?? 0) || 0) * 0.5);
+    cutFaces.forEach((f, idx) => {
+      const inset = offsetPolygonInward(f.points, halfWeb);
+      const poly = buildClosedModel(inset, m);
+      if (poly) models[`boc_${f.part}_${idx}`] = assignModelLayer(poly, 'CUT');
+    });
+    scoreRings.forEach((ring, idx) => {
+      const scorePoly = buildClosedModel(ring, m);
+      if (scorePoly) models[`boc_score_${idx}`] = assignModelLayer(scorePoly, 'SCORE');
+    });
+    return { models };
   }
 };
 
@@ -1097,7 +1327,7 @@ function buildInnerClipBoundaryPoints(
       [x1, springY]
     ];
     const steps = 28;
-    for (let i = 1; i <= steps; i++) {
+    for (let i = 1; i < steps; i++) {
       const t = i / steps;
       const angle = t * Math.PI;
       const px = cx + (w * 0.5) * Math.cos(angle);
@@ -1214,8 +1444,8 @@ export function modelToEngineOutput(model: IModel, fallbackWidth = 220, fallback
     if (pts.length < 2) continue;
     let d = '';
     for (let i = 0; i < pts.length; i++) {
-      const sx = (pts[i][0] - minX + pad).toFixed(2);
-      const sy = (maxY - pts[i][1] + pad).toFixed(2);
+      const sx = (pts[i][0] - minX + pad).toFixed(3);
+      const sy = (maxY - pts[i][1] + pad).toFixed(3);
       d += i === 0 ? `M${sx} ${sy}` : `L${sx} ${sy}`;
     }
     if (poly.closed) d += 'Z';
@@ -1240,22 +1470,64 @@ export function modelToEngineOutput(model: IModel, fallbackWidth = 220, fallback
   <g id="CUT_LAYER">${cutSvgPaths}</g>
 </svg>`;
 
+  let dxfMinX = Infinity;
+  let dxfMinY = Infinity;
+  let dxfMaxX = -Infinity;
+  let dxfMaxY = -Infinity;
+  const usedLayers = new Set<string>(['CUT', 'SCORE']);
   let dxfEntities = '';
   for (const poly of polygons) {
     const pts = poly.points;
     if (pts.length < 2) continue;
-    const layer = poly.layer || 'CUT';
-    const color = layer === 'SCORE' ? 3 : 1;
+    const rawLayer = String(poly.layer || 'CUT').toUpperCase();
+    const layer = rawLayer.includes('SCORE')
+      ? 'SCORE'
+      : rawLayer.includes('ENG')
+      ? 'ENGRAVE'
+      : rawLayer.includes('GUD') || rawLayer.includes('GUIDE')
+      ? 'GUIDE'
+      : 'CUT';
+    usedLayers.add(layer);
+    const color = layer === 'SCORE' ? 5 : layer === 'ENGRAVE' ? 7 : layer === 'GUIDE' ? 3 : 1;
     const closedFlag = poly.closed ? 1 : 0;
+    const validPts = pts.filter((p) => Number.isFinite(p[0]) && Number.isFinite(p[1]));
+    if (validPts.length < 2) continue;
     dxfEntities += `0\nPOLYLINE\n8\n${layer}\n62\n${color}\n66\n1\n70\n${closedFlag}\n10\n0.0\n20\n0.0\n30\n0.0\n`;
-    for (const p of pts) {
-      if (!Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
-      dxfEntities += `0\nVERTEX\n8\n${layer}\n10\n${p[0].toFixed(4)}\n20\n${p[1].toFixed(4)}\n30\n0.0\n`;
+    for (const p of validPts) {
+      if (p[0] < dxfMinX) dxfMinX = p[0];
+      if (p[1] < dxfMinY) dxfMinY = p[1];
+      if (p[0] > dxfMaxX) dxfMaxX = p[0];
+      if (p[1] > dxfMaxY) dxfMaxY = p[1];
+      dxfEntities += `0\nVERTEX\n8\n${layer}\n62\n${color}\n10\n${p[0].toFixed(4)}\n20\n${p[1].toFixed(4)}\n30\n0.0\n`;
     }
     dxfEntities += `0\nSEQEND\n8\n${layer}\n`;
   }
-
-  const dxf = `0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1009\n9\n$INSUNITS\n70\n4\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n${dxfEntities}0\nENDSEC\n0\nEOF`;
+  if (!Number.isFinite(dxfMinX)) {
+    dxfMinX = 0; dxfMinY = 0; dxfMaxX = widthMm; dxfMaxY = heightMm;
+  }
+  const layerColorMap: Record<string, number> = { CUT: 1, SCORE: 5, ENGRAVE: 7, GUIDE: 3 };
+  const layerEntries = ['0', ...Array.from(usedLayers)].map((ln) => {
+    const col = ln === '0' ? 7 : (layerColorMap[ln] ?? 1);
+    return `0\nLAYER\n2\n${ln}\n70\n0\n62\n${col}\n6\nCONTINUOUS`;
+  });
+  const dxf = [
+    '999', 'AXIS LAB PRO - Islamic Pattern CAD/CAM DXF (AutoCAD R12 AC1009, mm)',
+    '0', 'SECTION', '2', 'HEADER',
+    '9', '$ACADVER', '1', 'AC1009',
+    '9', '$EXTMIN', '10', dxfMinX.toFixed(4), '20', dxfMinY.toFixed(4), '30', '0.0',
+    '9', '$EXTMAX', '10', dxfMaxX.toFixed(4), '20', dxfMaxY.toFixed(4), '30', '0.0',
+    '9', '$LIMMIN', '10', dxfMinX.toFixed(4), '20', dxfMinY.toFixed(4),
+    '9', '$LIMMAX', '10', dxfMaxX.toFixed(4), '20', dxfMaxY.toFixed(4),
+    '0', 'ENDSEC',
+    '0', 'SECTION', '2', 'TABLES',
+    '0', 'TABLE', '2', 'LTYPE', '70', '1',
+    '0', 'LTYPE', '2', 'CONTINUOUS', '70', '0', '3', 'Solid line', '72', '65', '73', '0', '40', '0.0',
+    '0', 'ENDTAB',
+    '0', 'TABLE', '2', 'LAYER', '70', String(layerEntries.length),
+    ...layerEntries,
+    '0', 'ENDTAB', '0', 'ENDSEC',
+    '0', 'SECTION', '2', 'ENTITIES',
+  ].join('\n') + `\n${dxfEntities}0\nENDSEC\n0\nEOF\n`;
 
   return {
     svg,
@@ -2314,6 +2586,87 @@ export class IslamicPatternsEngine {
   }
 
   /**
+   * 8b. Alhambra / Nasrid "Breath of the Compassionate" (Nafas ar-Rahman) Tessellation
+   *     (`generateBreathOfCompassionateTiling`).
+   */
+  static generateBreathOfCompassionateTiling(
+    width: number,
+    height: number,
+    webThickness: number = MIN_UNIFIED_WEB_THICKNESS,
+    cellSize: number = 56,
+    margin: number = 12,
+    frameShape: string = 'Rectangle',
+    makerjsInstance: typeof makerjs = makerjs,
+    patternDensity: number = 1.0
+  ): IModel {
+    const m = makerjsInstance;
+    const W = Math.max(40, Number(width) || 240);
+    const H = Math.max(40, Number(height) || 320);
+    const minDim = Math.min(W, H);
+    const density = normalizePatternDensity(patternDensity);
+    const baseCell = Math.max(20, Math.min(Number(cellSize) || 56, minDim * 0.85));
+    const stepP = Math.max(16, baseCell / density);
+    const web = Math.max(0, Math.min(Number(webThickness ?? MIN_UNIFIED_WEB_THICKNESS) || 0, stepP * 0.16));
+    const safeMargin = Math.max(4, Math.min(Number(margin) || 12, minDim * 0.3));
+    const insetDist = web * 0.5;
+
+    const clipBoundary = buildInnerClipBoundaryPoints(W, H, safeMargin, frameShape);
+    const outerFrame = buildOuterFrameContour(W, H, frameShape, m);
+
+    const cutoutsGroup: IModel = { layer: 'CUT', models: {} };
+    const scoreGroup: IModel = { layer: 'SCORE', models: {} };
+
+    const windowBorder = buildClosedModel(clipBoundary, m);
+    if (windowBorder) {
+      scoreGroup.models!.windowBorder = assignModelLayer(windowBorder, 'SCORE');
+    }
+
+    const cx = W * 0.5;
+    const cy = H * 0.5;
+    const colsHalf = Math.ceil((W * 0.5) / stepP) + 1;
+    const rowsHalf = Math.ceil((H * 0.5) / stepP) + 1;
+
+    let cutId = 0;
+    let scoreId = 0;
+
+    for (let r = -rowsHalf; r <= rowsHalf; r++) {
+      for (let c = -colsHalf; c <= colsHalf; c++) {
+        const ux = cx + c * stepP;
+        const uy = cy + r * stepP;
+        const { cutFaces, scoreRings } = buildBreathOfCompassionateUnitFaces(ux, uy, stepP);
+
+        for (const face of cutFaces) {
+          const insetPoly = offsetPolygonInward(face.points, insetDist);
+          if (insetPoly.length < 3) continue;
+          const clippedCut = clipPolygonByConvexBoundary(insetPoly, clipBoundary);
+          if (clippedCut.length < 3) continue;
+          const cutModel = buildClosedModel(clippedCut, m);
+          if (cutModel) {
+            cutoutsGroup.models![`boc_${face.part}_${cutId++}`] = assignModelLayer(cutModel, 'CUT');
+          }
+        }
+
+        for (const ring of scoreRings) {
+          const clippedScore = clipPolygonByConvexBoundary(ring, clipBoundary);
+          if (clippedScore.length < 3) continue;
+          const scoreModel = buildClosedModel(clippedScore, m);
+          if (scoreModel) {
+            scoreGroup.models![`boc_strap_${scoreId++}`] = assignModelLayer(scoreModel, 'SCORE');
+          }
+        }
+      }
+    }
+
+    return {
+      models: {
+        outerFrame,
+        breathCutouts: cutoutsGroup,
+        breathStrapworkScore: scoreGroup
+      }
+    };
+  }
+
+  /**
    * 9. Quasi-Crystalline Penrose-Girih Recursive Interlocking Tessellation
    *    (`generateIslamicTessellation(width, height, webThickness)`).
    */
@@ -2620,6 +2973,18 @@ export class IslamicPatternsEngine {
 
       case 'KnotworkTiling':
         return this.generateKnotworkTiling(
+          width,
+          height,
+          spacing,
+          size,
+          margin,
+          frameShape,
+          makerjsInstance,
+          density
+        );
+
+      case 'BreathOfCompassionate':
+        return this.generateBreathOfCompassionateTiling(
           width,
           height,
           spacing,

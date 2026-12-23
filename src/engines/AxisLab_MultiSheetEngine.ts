@@ -4,6 +4,7 @@ import {
   NestingStrategyId,
   getCanvasPixelsPerMm,
 } from './AxisLab_NestingEngine';
+import { MULTI_SHEET_GAP_MM } from './AxisLab_SheetConstants';
 
 export interface MultiSheetPlanItem<T extends NestableItem> extends NestableItem {
   sheetIndex: number;
@@ -214,7 +215,7 @@ export function planMultiSheetNesting<T extends NestableItem>(
     const directRes = nestOnSheet(validItems);
     const directSheetsCount = directRes.metrics.sheetsUsedCount || 1;
     if (directSheetsCount < finalSheetsItems.length && directRes.metrics.unplacedCount === 0) {
-      const sheetGapMm = 60;
+      const sheetGapMm = MULTI_SHEET_GAP_MM;
       const pitchMm = sheetW + sheetGapMm;
       const regrouped: T[][] = Array.from({ length: directSheetsCount }, () => []);
       for (const placed of directRes.items) {

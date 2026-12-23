@@ -1,6 +1,13 @@
 import { Point2D } from './NestingWorker';
 import { getCanvasPixelsPerMm, NestableItem, performFastNesting } from './AxisLab_NestingEngine';
+import { planMultiSheetNesting } from './AxisLab_MultiSheetEngine';
 import { computeSelectedItemsNfpDebugData } from './AxisLab_EvolutionaryNesting';
+import {
+  MULTI_SHEET_GAP_MM,
+  computeActiveSheetCount,
+  getSheetCenterXMm,
+  resolveNearestSheetIndex,
+} from './AxisLab_SheetConstants';
 
 export type PreflightIssueKind =
   | 'OVERLAP'
@@ -54,6 +61,8 @@ export interface PreflightOptions {
   sheetMarginMm: number;
   partSpacingMm: number;
   minWallMm?: number;
+  sheetGapMm?: number;
+  activeSheetCount?: number;
 }
 
 type PreflightItem = NestableItem & {
@@ -300,7 +309,13 @@ export function runLaserPreflightCheck(
     if (hit) return hit;
   }
   const minWallMm = Math.max(0.6, Number(options.minWallMm ?? 1.8));
-  const minClearanceMm = Math.max(0.5, Math.min(Number(options.partSpacingMm) || 5, Math.max(1.2, (Number(options.partSpacingMm) || 5) * 0.72)));
+  const safePartSpacingMm = Number.isFinite(Number(options.partSpacingMm))
+    ? Math.max(0, Number(options.partSpacingMm))
+    : 3;
+  const minClearanceMm = Math.max(
+    0.5,
+    Math.min(safePartSpacingMm || 5, Math.max(1.2, (safePartSpacingMm || 5) * 0.72))
+  );
   const pxPerMm = getCanvasPixelsPerMm(options.sheetWidthMm, options.sheetHeightMm);
   const issues: PreflightIssue[] = [];
   const counts: PreflightCounts = {
@@ -327,37 +342,102 @@ export function runLaserPreflightCheck(
     };
   }
 
-  // 1. Exact world-space NFP check for Overlaps & Out-of-Bounds
-  const nfpItems = computeSelectedItemsNfpDebugData(
-    items,
-    [],
-    options.sheetWidthMm,
-    options.sheetHeightMm,
-    options.partSpacingMm
-  );
+  // 1. Multi-sheet aware exact world-space NFP check for Overlaps & Out-of-Bounds
+  const sheetGapMm = Number.isFinite(Number(options.sheetGapMm))
+    ? Math.max(0, Number(options.sheetGapMm))
+    : MULTI_SHEET_GAP_MM;
+  const activeSheetCount =
+    Number.isFinite(Number(options.activeSheetCount)) && Number(options.activeSheetCount) >= 1
+      ? Math.floor(Number(options.activeSheetCount))
+      : computeActiveSheetCount(
+          items,
+          pxPerMm,
+          options.sheetWidthMm,
+          sheetGapMm,
+          1
+        );
+
+  // Bucket items by nearest valid sheet index so Sheet 2, 3, ... are validated in their own frame
+  const sheetBuckets = new Map<number, PreflightItem[]>();
+  const itemSheetOffsetPx = new Map<string, number>();
+  const itemSheetIdxMap = new Map<string, number>();
+
+  for (const it of items) {
+    const cxMm = (Number(it.x) || 0) / (pxPerMm || 1);
+    const sIdx = resolveNearestSheetIndex(cxMm, options.sheetWidthMm, sheetGapMm, activeSheetCount);
+    const offsetPx = getSheetCenterXMm(sIdx, options.sheetWidthMm, sheetGapMm) * pxPerMm;
+    itemSheetOffsetPx.set(it.id, offsetPx);
+    itemSheetIdxMap.set(it.id, sIdx);
+    const bucket = sheetBuckets.get(sIdx);
+    const localItem: PreflightItem = offsetPx !== 0 ? { ...it, x: it.x - offsetPx } : it;
+    if (bucket) bucket.push(localItem);
+    else sheetBuckets.set(sIdx, [localItem]);
+  }
+
+  const nfpItems: ReturnType<typeof computeSelectedItemsNfpDebugData> = [];
+  for (const [sIdx, bucket] of sheetBuckets.entries()) {
+    const offsetPx = getSheetCenterXMm(sIdx, options.sheetWidthMm, sheetGapMm) * pxPerMm;
+    const localNfp = computeSelectedItemsNfpDebugData(
+      bucket,
+      [],
+      options.sheetWidthMm,
+      options.sheetHeightMm,
+      safePartSpacingMm
+    );
+    for (const entry of localNfp) {
+      if (offsetPx !== 0) {
+        nfpItems.push({
+          ...entry,
+          innerVerticesPx: (entry.innerVerticesPx || []).map((v) => ({ x: v.x + offsetPx, y: v.y })),
+          sheetBoundaryIntersectionPointsPx: (entry.sheetBoundaryIntersectionPointsPx || []).map((p) => ({
+            x: p.x + offsetPx,
+            y: p.y,
+          })),
+        });
+      } else {
+        nfpItems.push(entry);
+      }
+    }
+  }
 
   const byId = new Map(items.map((it) => [it.id, it]));
   const seenOverlapPairs = new Set<string>();
   const seenClearancePairs = new Set<string>();
+  const usableW = Math.max(10, options.sheetWidthMm - Math.max(0, options.sheetMarginMm) * 2);
+  const usableH = Math.max(10, options.sheetHeightMm - Math.max(0, options.sheetMarginMm) * 2);
 
   for (const d of nfpItems) {
     const it = byId.get(d.id);
     if (!it) continue;
+    const sx = Math.abs(Number(it.scaleX ?? it.scale ?? 1));
+    const sy = Math.abs(Number(it.scaleY ?? it.scale ?? 1));
+    const partW = Math.max(0, Number(it.widthMm) || 0) * sx;
+    const partH = Math.max(0, Number(it.heightMm) || 0) * sy;
+    const physicallyTooLarge =
+      !(partW <= usableW + 0.5 && partH <= usableH + 0.5) &&
+      !(partH <= usableW + 0.5 && partW <= usableH + 0.5);
 
-    if (d.hasSheetBoundaryIntersection) {
+    if (d.hasSheetBoundaryIntersection || physicallyTooLarge) {
       counts.outOfBounds++;
       const pt = d.sheetBoundaryIntersectionPointsPx?.[0] || { x: it.x, y: it.y };
+      const sIdx = itemSheetIdxMap.get(d.id) ?? 0;
       issues.push({
         id: `oob_${d.id}`,
         kind: 'OUT_OF_BOUNDS',
         severity: 'ERROR',
-        titleAr: `خارج حدود اللوح: ${it.name}`,
-        detailAr: `القطعة تتجاوز الهامش الآمن للوح بمقدار ${Math.max(0.1, d.sheetBoundaryViolationMm).toFixed(1)} مم (${options.sheetWidthMm}×${options.sheetHeightMm} مم).`,
+        titleAr: physicallyTooLarge
+          ? `أكبر من مقاس اللوح: ${it.name}`
+          : `خارج حدود لوح ${sIdx + 1}: ${it.name}`,
+        detailAr: physicallyTooLarge
+          ? `أبعاد القطعة (${Math.round(partW)}×${Math.round(partH)} مم) أكبر من مساحة القص الصالحة للوح (${Math.round(usableW)}×${Math.round(usableH)} مم).`
+          : `القطعة تتجاوز الهامش الآمن خارج جميع الألواح النشطة (${activeSheetCount} لوح · ${options.sheetWidthMm}×${options.sheetHeightMm} مم).`,
         itemIds: [d.id],
         pointPx: pt,
         markerRadiusPx: 22,
-        measuredMm: Number(d.sheetBoundaryViolationMm.toFixed(1)),
-        fixHintAr: 'اسحب القطعة للداخل أو اضغط إصلاح تلقائي',
+        measuredMm: Number(Math.max(0.1, d.sheetBoundaryViolationMm).toFixed(1)),
+        fixHintAr: physicallyTooLarge
+          ? 'صغّر أبعاد القطعة لتناسب مقاس اللوح أو قسّمها'
+          : 'اسحب القطعة لداخل أحد الألواح أو أعد تشغيل التعشيش',
       });
     }
 
@@ -389,17 +469,19 @@ export function runLaserPreflightCheck(
     }
   }
 
-  // 2. Pairwise Thermal Clearance (non-overlapping pairs that are too close to kerf/burn margin)
+  // 2. Pairwise Thermal Clearance (non-overlapping pairs within the same sheet)
   for (let i = 0; i < nfpItems.length; i++) {
     const a = nfpItems[i];
     const polyA = a.innerVerticesPx || [];
     if (polyA.length < 3) continue;
     const itA = byId.get(a.id);
     if (!itA) continue;
+    const sheetA = itemSheetIdxMap.get(a.id) ?? 0;
     const radA = Math.max(itA.widthMm || 60, itA.heightMm || 60) * pxPerMm * 0.72;
 
     for (let j = i + 1; j < nfpItems.length; j++) {
       const b = nfpItems[j];
+      if ((itemSheetIdxMap.get(b.id) ?? 0) !== sheetA) continue;
       const pairKey = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
       if (seenOverlapPairs.has(pairKey) || seenClearancePairs.has(pairKey)) continue;
       const itB = byId.get(b.id);
@@ -594,8 +676,8 @@ export function runLaserPreflightCheck(
 export function autoSeparateOverlappingItems<T extends PreflightItem>(
   items: T[],
   options: PreflightOptions
-): { items: T[]; movedCount: number } {
-  if (items.length === 0) return { items, movedCount: 0 };
+): { items: T[]; movedCount: number; sheets?: T[][]; totalSheets?: number; remainingOverlaps?: number; remainingOob?: number } {
+  if (items.length === 0) return { items, movedCount: 0, totalSheets: 0, remainingOverlaps: 0, remainingOob: 0 };
   const pxPerMm = getCanvasPixelsPerMm(options.sheetWidthMm, options.sheetHeightMm);
   const halfW = (options.sheetWidthMm * pxPerMm) * 0.5;
   const halfH = (options.sheetHeightMm * pxPerMm) * 0.5;
@@ -617,6 +699,34 @@ export function autoSeparateOverlappingItems<T extends PreflightItem>(
       hx: (wPx * cos + hPx * sin) * 0.5,
       hy: (wPx * sin + hPx * cos) * 0.5,
     };
+  };
+
+  const countAabbOverlapsAndOob = (list: T[]): { overlaps: number; oob: number } => {
+    const tol = 0.5 * pxPerMm;
+    let overlaps = 0;
+    let oob = 0;
+    const boxes = list.map((it) => {
+      const { hx, hy } = getVisualHalfExtents(it);
+      if (
+        it.x - hx < -halfW - tol ||
+        it.x + hx > halfW + tol ||
+        it.y - hy < -halfH - tol ||
+        it.y + hy > halfH + tol
+      ) {
+        oob++;
+      }
+      return { x1: it.x - hx, x2: it.x + hx, y1: it.y - hy, y2: it.y + hy };
+    });
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i];
+        const b = boxes[j];
+        if (Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1) > tol && Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1) > tol) {
+          overlaps++;
+        }
+      }
+    }
+    return { overlaps, oob };
   };
 
   const clampPosInsideSheet = (it: T, x: number, y: number) => {
@@ -657,7 +767,24 @@ export function autoSeparateOverlappingItems<T extends PreflightItem>(
 
   const radialAngles = [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2, (3 * Math.PI) / 4, -(3 * Math.PI) / 4, Math.PI];
 
-  for (let pass = 0; pass < 10; pass++) {
+  const usableAreaMm2 = Math.max(
+    1,
+    Math.max(10, options.sheetWidthMm - options.sheetMarginMm * 2) *
+      Math.max(10, options.sheetHeightMm - options.sheetMarginMm * 2)
+  );
+  let totalPartsAreaMm2 = 0;
+  for (const it of working) {
+    const sx = Math.abs(it.scaleX ?? it.scale ?? 1);
+    const sy = Math.abs(it.scaleY ?? it.scale ?? 1);
+    totalPartsAreaMm2 += Math.max(1, (Number(it.widthMm) || 100) * sx * (Number(it.heightMm) || 100) * sy);
+  }
+  const initialAudit = countAabbOverlapsAndOob(working);
+  const shouldSkipRadialNudge =
+    totalPartsAreaMm2 > usableAreaMm2 * 0.9 ||
+    initialAudit.overlaps > 8 ||
+    working.length > 40;
+
+  for (let pass = 0; pass < (shouldSkipRadialNudge ? 0 : 10); pass++) {
     const nfp = computeSelectedItemsNfpDebugData(
       working,
       [],
@@ -729,30 +856,78 @@ export function autoSeparateOverlappingItems<T extends PreflightItem>(
 
   working.forEach(clampInsideSheet);
 
-  const finalCheck = computeSelectedItemsNfpDebugData(
+  const nudgeAudit = countAabbOverlapsAndOob(working);
+  const finalNfp = computeSelectedItemsNfpDebugData(
     working,
     [],
     options.sheetWidthMm,
     options.sheetHeightMm,
     options.partSpacingMm
   );
-  if (finalCheck.some((d) => d.hasOverlap)) {
-    const repacked = performFastNesting(
-      working.map((it) => ({
-        ...it,
-        rotation: Math.round((Number(it.rotation) || 0) / 90) * 90,
-      })),
-      {
-        sheetWidth: options.sheetWidthMm,
-        sheetHeight: options.sheetHeightMm,
-        sheetMargin: options.sheetMarginMm,
-        partSpacing: options.partSpacingMm,
-        allowRotation90: true,
-        prioritizeCompactness: true,
-      }
-    );
-    return { items: repacked.items, movedCount: repacked.items.length };
+  const hasRealConflict =
+    nudgeAudit.overlaps > 0 ||
+    nudgeAudit.oob > 0 ||
+    finalNfp.some((d) => d.overlappingWithIds.length > 0 || d.sheetBoundaryViolationMm > 0.5);
+
+  if (!hasRealConflict) {
+    return { items: working, movedCount: movedSet.size, sheets: [working], totalSheets: 1, remainingOverlaps: 0, remainingOob: 0 };
   }
 
-  return { items: working, movedCount: movedSet.size };
+  // Mandatory Repair Loop: repack deterministically with MaxRects and verify zero overlaps + strict per-sheet bounds
+  const normalizedForPack = working.map((it) => ({
+    ...it,
+    rotation: Math.round((Number(it.rotation) || 0) / 90) * 90,
+  }));
+
+  const multiPlan = planMultiSheetNesting(normalizedForPack, {
+    sheetWidthMm: options.sheetWidthMm,
+    sheetHeightMm: options.sheetHeightMm,
+    marginMm: options.sheetMarginMm,
+    partSpacingMm: options.partSpacingMm,
+    strategyId: 'AUTO_TOURNAMENT',
+  });
+
+  if (multiPlan.sheets.length > 0) {
+    const verifiedSheets: T[][] = [];
+    let totalOverlaps = 0;
+    let totalOob = 0;
+    for (const sh of multiPlan.sheets) {
+      let shItems = sh.items as T[];
+      let audit = countAabbOverlapsAndOob(shItems);
+      // Safety re-pack pass if any sheet still reports an overlap/OOB
+      for (let retry = 0; retry < 2 && (audit.overlaps > 0 || audit.oob > 0); retry++) {
+        const repacked = performFastNesting(shItems, {
+          sheetWidth: options.sheetWidthMm,
+          sheetHeight: options.sheetHeightMm,
+          sheetMargin: Math.max(1, options.sheetMarginMm),
+          partSpacing: Math.max(1, options.partSpacingMm + retry * 1.0),
+          allowRotation90: true,
+          prioritizeCompactness: false,
+        });
+        shItems = repacked.items;
+        audit = countAabbOverlapsAndOob(shItems);
+      }
+      totalOverlaps += audit.overlaps;
+      totalOob += audit.oob;
+      verifiedSheets.push(shItems);
+    }
+
+    return {
+      items: verifiedSheets[0],
+      movedCount: working.length,
+      sheets: verifiedSheets,
+      totalSheets: verifiedSheets.length,
+      remainingOverlaps: totalOverlaps,
+      remainingOob: totalOob,
+    };
+  }
+
+  return {
+    items: working,
+    movedCount: movedSet.size,
+    sheets: [working],
+    totalSheets: 1,
+    remainingOverlaps: nudgeAudit.overlaps,
+    remainingOob: nudgeAudit.oob,
+  };
 }

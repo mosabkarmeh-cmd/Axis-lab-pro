@@ -1,39 +1,65 @@
-import {createRoot} from 'react-dom/client';
+import { createRoot } from 'react-dom/client';
+import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { OfflineIndicator } from './components/PWAControls.tsx';
+import { markSessionCleanShutdown } from './engines/AxisLab_BackupRecovery.ts';
 import './index.css';
 
-// 0. تجميد التحديث (BeforeUnload Trap) وإيقاف أي أخطاء صامتة تسبب إعادة تحميل الصفحة
-if (typeof window !== 'undefined') {
-  window.addEventListener('beforeunload', function (e) {
-    e.preventDefault();
-    e.returnValue = ''; // يظهر رسالة تحذيرية تمنع الرفريش العشوائي
-  });
-
-  window.addEventListener(
-    'error',
-    function (e) {
-      e.preventDefault();
-      console.warn('[Axis Lab Pro Shield] Caught runtime error:', e.message || e.error);
-      return true;
-    },
-    true
-  );
-
-  window.addEventListener(
-    'unhandledrejection',
-    function (e) {
-      e.preventDefault();
-      console.warn('[Axis Lab Pro Shield] Caught unhandled rejection:', e.reason);
-    },
-    true
-  );
+declare global {
+  interface Window {
+    __axislabHasUnsavedChanges?: boolean;
+    runAxisQA?: () => Promise<import('./qa/AxisLab_QA_Runner.ts').QaReport>;
+  }
 }
 
-// Global Anti-Refresh & Form Submission Protection (Axis Lab Pro)
-(function installGlobalAntiRefreshGuard() {
-  if (typeof document === 'undefined') return;
+if (typeof window !== 'undefined') {
+  window.__axislabHasUnsavedChanges = false;
+  window.runAxisQA = async () => {
+    const mod = await import('./qa/AxisLab_QA_Runner.ts');
+    const report = await mod.runAxisQA();
+    console.table(report.results);
+    return report;
+  };
 
-  // 1. منع الإرسال العام لأي نموذج (Form Submit) نهائياً
+  // Register Service Worker for full offline capability & silent auto-update
+  try {
+    registerSW({
+      immediate: true,
+      onRegisteredSW() {
+        // Offline precache ready
+      },
+      onRegisterError(err) {
+        console.warn('[Axis Lab Pro] SW registration skipped:', err);
+      },
+    });
+  } catch {
+    // Safe fallback if SW API unavailable
+  }
+
+  // Warn only when the user actually has unsaved local workspace changes
+  window.addEventListener('beforeunload', (e) => {
+    markSessionCleanShutdown();
+    if (window.__axislabHasUnsavedChanges) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+
+  window.addEventListener('pagehide', () => {
+    markSessionCleanShutdown();
+  });
+
+  window.addEventListener('error', (e) => {
+    console.error('[Axis Lab Pro] Runtime error:', e.message || e.error);
+  });
+
+  window.addEventListener('unhandledrejection', (e) => {
+    console.error('[Axis Lab Pro] Unhandled promise rejection:', e.reason);
+  });
+}
+
+if (typeof document !== 'undefined') {
   document.addEventListener(
     'submit',
     (e) => {
@@ -43,31 +69,6 @@ if (typeof window !== 'undefined') {
     true
   );
 
-  // 2. تحييد جميع الأزرار ديناميكياً وإجبارها على type="button"
-  const enforceButtonTypes = (root: ParentNode = document) => {
-    root.querySelectorAll('button:not([type])').forEach((btn) => {
-      btn.setAttribute('type', 'button');
-    });
-  };
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => enforceButtonTypes(document));
-  } else {
-    enforceButtonTypes(document);
-  }
-
-  if (typeof MutationObserver !== 'undefined') {
-    const observer = new MutationObserver(() => enforceButtonTypes(document));
-    const attachObserver = () => {
-      if (document.body) {
-        observer.observe(document.body, { childList: true, subtree: true });
-      }
-    };
-    if (document.body) attachObserver();
-    else document.addEventListener('DOMContentLoaded', attachObserver);
-  }
-
-  // 3. منع تحديث الصفحة عند ضغط Enter داخل حقول الإدخال (input) مع السماح بالأسطر الجديدة في textarea
   document.addEventListener(
     'keydown',
     (e) => {
@@ -80,6 +81,11 @@ if (typeof window !== 'undefined') {
     },
     true
   );
-})();
+}
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <ErrorBoundary>
+    <App />
+    <OfflineIndicator />
+  </ErrorBoundary>
+);

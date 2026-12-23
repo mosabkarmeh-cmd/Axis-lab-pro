@@ -32,6 +32,9 @@ export interface LaserPathOptimizationStats {
   closedLoopsSnapped: number;
   kerfAppliedCount: number;
   reductionPercent: number;
+  stitchedChains?: number;
+  rapidTravelMmBefore?: number;
+  rapidTravelMmAfter?: number;
 }
 
 export function computeSignedPolygonArea(pts: Pt2D[]): number {
@@ -196,43 +199,19 @@ function fitCircle3(a: Pt2D, b: Pt2D, c: Pt2D): { cx: number; cy: number; r: num
   return { cx: ux, cy: uy, r };
 }
 
-function signedArcBulge(pStart: Pt2D, pMid: Pt2D, pEnd: Pt2D, center: { cx: number; cy: number; r: number }): number | null {
-  const a1 = Math.atan2(pStart[1] - center.cy, pStart[0] - center.cx);
-  const am = Math.atan2(pMid[1] - center.cy, pMid[0] - center.cx);
-  const a2 = Math.atan2(pEnd[1] - center.cy, pEnd[0] - center.cx);
-  const norm = (ang: number) => {
-    let x = ang % (Math.PI * 2);
-    if (x < 0) x += Math.PI * 2;
-    return x;
-  };
-  const ccwDelta = (from: number, to: number) => {
-    const d = norm(to - from);
-    return d;
-  };
-  const dTotalCcw = ccwDelta(a1, a2);
-  const dMidCcw = ccwDelta(a1, am);
-  let sweep: number;
-  if (dMidCcw > 0 && dMidCcw < dTotalCcw) {
-    sweep = dTotalCcw;
-  } else {
-    sweep = -(Math.PI * 2 - dTotalCcw);
-  }
-  if (!Number.isFinite(sweep) || Math.abs(sweep) > Math.PI * 1.45 || Math.abs(sweep) < 0.04) return null;
-  const bulge = Math.tan(sweep / 4);
-  return Math.abs(bulge) > 0.008 ? bulge : null;
-}
-
 /**
  * Convert smooth runs of polyline segments into DXF R12 circular arc bulges (group code 42).
- * Significantly lowers DXF size and prevents laser controller micro-segment stutter.
+ * Uses strict geometric guards (minimum span, corner-angle cutoff, monotonic winding,
+ * step-length uniformity, radial/chord-midpoint tolerance, and <171° sweep cap) so straight
+ * edges, rectangular finger-joint tabs, polygons, and sharp corners are never turned into arcs.
  */
 export function fitCircularArcBulges(
   points: Pt2D[],
   closed: boolean,
-  toleranceMm = 0.09
+  toleranceMm = 0.04
 ): { points: Pt2D[]; bulges: number[]; arcsFitted: number } {
   const n = points.length;
-  if (n < 4 || toleranceMm <= 0) {
+  if (n < 5 || toleranceMm <= 0) {
     return { points, bulges: new Array(n).fill(0), arcsFitted: 0 };
   }
   const work = closed ? [...points, points[0]] : points;
@@ -241,37 +220,108 @@ export function fitCircularArcBulges(
   const outBulges: number[] = [];
   let arcsFitted = 0;
 
+  const tryValidateArc = (startIdx: number, endIdx: number): number | null => {
+    const span = endIdx - startIdx;
+    if (span < 4) return null; // Require at least 5 vertices (4 consecutive segments)
+
+    // Use well-separated sample points for robust 3-point circle fit
+    const idx2 = startIdx + Math.max(2, Math.floor(span / 2));
+    const circle = fitCircle3(work[startIdx], work[idx2], work[endIdx]);
+    if (!circle) return null;
+
+    const r = circle.r;
+    const radialTol = Math.min(toleranceMm, Math.max(0.02, r * 0.015));
+    const maxAllowedStep = Math.max(25.0, r * 0.48);
+
+    let minStep = Infinity;
+    let maxStep = 0;
+    let totalSweep = 0;
+    let signDir = 0;
+
+    for (let k = startIdx + 1; k <= endIdx; k++) {
+      const pPrev = work[k - 1];
+      const pk = work[k];
+      const stepLen = Math.hypot(pk[0] - pPrev[0], pk[1] - pPrev[1]);
+      if (stepLen < 1e-4 || stepLen > maxAllowedStep) return null;
+      if (stepLen < minStep) minStep = stepLen;
+      if (stepLen > maxStep) maxStep = stepLen;
+
+      // Reject any vertex deviating from the fitted circle radius
+      const distR = Math.hypot(pk[0] - circle.cx, pk[1] - circle.cy);
+      if (Math.abs(distR - r) > radialTol) return null;
+
+      // Verify chord midpoint matches theoretical circular chord midpoint radius
+      const midX = 0.5 * (pPrev[0] + pk[0]);
+      const midY = 0.5 * (pPrev[1] + pk[1]);
+      const midDistR = Math.hypot(midX - circle.cx, midY - circle.cy);
+      const expectedMidR = Math.sqrt(Math.max(0, r * r - 0.25 * stepLen * stepLen));
+      if (Math.abs(midDistR - expectedMidR) > Math.max(radialTol * 1.25, 0.03)) return null;
+
+      // Monotonic, small angular step check (blocks rectangles, hexagons, octagons, 12-gons, S-curves)
+      const ux = pPrev[0] - circle.cx;
+      const uy = pPrev[1] - circle.cy;
+      const vx = pk[0] - circle.cx;
+      const vy = pk[1] - circle.cy;
+      const dAng = Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy);
+      if (Math.abs(dAng) < 1e-4 || Math.abs(dAng) > 0.48) return null;
+
+      if (signDir === 0) {
+        signDir = dAng > 0 ? 1 : -1;
+      } else if (dAng * signDir < -1e-4) {
+        return null;
+      }
+      totalSweep += dAng;
+      if (Math.abs(totalSweep) > Math.PI * 0.95) return null; // Keep bulges <= ~0.92 (never reflex bubbles)
+
+      // Strict corner turn-angle check at every interior vertex (rejects turns > ~27 deg)
+      if (k < endIdx) {
+        const pNext = work[k + 1];
+        const v1x = pk[0] - pPrev[0];
+        const v1y = pk[1] - pPrev[1];
+        const v2x = pNext[0] - pk[0];
+        const v2y = pNext[1] - pk[1];
+        const l1 = Math.hypot(v1x, v1y);
+        const l2 = Math.hypot(v2x, v2y);
+        if (l1 > 1e-4 && l2 > 1e-4) {
+          const cosTurn = (v1x * v2x + v1y * v2y) / (l1 * l2);
+          if (cosTurn < 0.89) return null;
+        }
+      }
+    }
+
+    // Step-length uniformity prevents absorbing adjacent straight walls into a corner arc
+    if (maxStep > Math.max(minStep * 2.2, 0.35)) return null;
+    if (Math.abs(totalSweep) < 0.08) return null;
+
+    // Require meaningful curvature relative to the chord so near-flat segments remain lines
+    const sagitta = r * (1 - Math.cos(Math.abs(totalSweep) * 0.5));
+    if (sagitta < 0.04) return null;
+
+    const bulge = Math.tan(totalSweep / 4);
+    if (!Number.isFinite(bulge) || Math.abs(bulge) <= 0.008 || Math.abs(bulge) > 0.95) return null;
+    return bulge;
+  };
+
   let i = 0;
   while (i < m - 1) {
     let bestEnd = -1;
     let bestBulge = 0;
-    // Try extending a circular arc run starting at i
-    if (i + 3 < m) {
-      const maxProbe = Math.min(m - 1, i + 26);
-      for (let j = i + 3; j <= maxProbe; j++) {
-        const midIdx = Math.floor((i + j) / 2);
-        const circle = fitCircle3(work[i], work[midIdx], work[j]);
-        if (!circle) break;
-        const bulge = signedArcBulge(work[i], work[midIdx], work[j], circle);
-        if (bulge === null) break;
-        let ok = true;
-        for (let k = i + 1; k < j; k++) {
-          const radErr = Math.abs(Math.hypot(work[k][0] - circle.cx, work[k][1] - circle.cy) - circle.r);
-          if (radErr > toleranceMm) {
-            ok = false;
-            break;
-          }
-        }
-        if (ok) {
+    if (i + 4 < m) {
+      const maxProbe = Math.min(m - 1, i + 48);
+      for (let j = i + 4; j <= maxProbe; j++) {
+        const bulge = tryValidateArc(i, j);
+        if (bulge !== null) {
           bestEnd = j;
           bestBulge = bulge;
-        } else {
+        } else if (bestEnd !== -1 && j - bestEnd > 2) {
+          break;
+        } else if (bestEnd === -1 && j >= i + 6) {
           break;
         }
       }
     }
 
-    if (bestEnd > i + 2) {
+    if (bestEnd >= i + 4) {
       outPts.push(work[i]);
       outBulges.push(Number(bestBulge.toFixed(6)));
       arcsFitted++;
@@ -538,6 +588,312 @@ export function deduplicateCommonLineSegments(
 }
 
 /**
+ * Chain touching open segments/polylines per layer (forward or reversed) back into continuous
+ * toolpaths and auto-close newly formed loops. Prevents fragmented 2-point laser start/stops
+ * after DXF import or common-line deduplication.
+ */
+export function stitchOpenPolylines(
+  polylines: LaserOptimizablePolyline[],
+  tolMm = 0.08
+): { polylines: LaserOptimizablePolyline[]; stitchedChains: number; closedLoopsSnapped: number } {
+  const result: LaserOptimizablePolyline[] = [];
+  const openByLayer = new Map<string, LaserOptimizablePolyline[]>();
+  let stitchedChains = 0;
+  let closedLoopsSnapped = 0;
+
+  for (const poly of polylines) {
+    if (poly.closed || poly.points.length < 2 || (poly.bulges && poly.bulges.some((b) => Math.abs(b) > 1e-5))) {
+      result.push(poly);
+      continue;
+    }
+    const layerKey = poly.layer || 'CUT';
+    let bucket = openByLayer.get(layerKey);
+    if (!bucket) {
+      bucket = [];
+      openByLayer.set(layerKey, bucket);
+    }
+    bucket.push(poly);
+  }
+
+  for (const [layer, list] of openByLayer.entries()) {
+    const used = new Uint8Array(list.length);
+    for (let i = 0; i < list.length; i++) {
+      if (used[i]) continue;
+      used[i] = 1;
+      const chain: Pt2D[] = list[i].points.map((p) => [p[0], p[1]]);
+      let merges = 0;
+      let extended = true;
+      while (extended) {
+        extended = false;
+        const head = chain[0];
+        const tail = chain[chain.length - 1];
+        // Stop extending if loop already closed tightly
+        if (chain.length >= 3 && Math.hypot(head[0] - tail[0], head[1] - tail[1]) <= tolMm) {
+          break;
+        }
+        let bestIdx = -1;
+        let bestMode = 0; // 0: tail<-start, 1: tail<-end(rev), 2: head<-end, 3: head<-start(rev)
+        let bestDist = tolMm;
+        for (let j = 0; j < list.length; j++) {
+          if (used[j]) continue;
+          const pts = list[j].points;
+          const s = pts[0];
+          const e = pts[pts.length - 1];
+          const d0 = Math.hypot(tail[0] - s[0], tail[1] - s[1]);
+          if (d0 <= bestDist) { bestDist = d0; bestIdx = j; bestMode = 0; }
+          const d1 = Math.hypot(tail[0] - e[0], tail[1] - e[1]);
+          if (d1 <= bestDist) { bestDist = d1; bestIdx = j; bestMode = 1; }
+          const d2 = Math.hypot(head[0] - e[0], head[1] - e[1]);
+          if (d2 <= bestDist) { bestDist = d2; bestIdx = j; bestMode = 2; }
+          const d3 = Math.hypot(head[0] - s[0], head[1] - s[1]);
+          if (d3 <= bestDist) { bestDist = d3; bestIdx = j; bestMode = 3; }
+        }
+        if (bestIdx >= 0) {
+          used[bestIdx] = 1;
+          const pts = list[bestIdx].points;
+          if (bestMode === 0) {
+            for (let k = 1; k < pts.length; k++) chain.push([pts[k][0], pts[k][1]]);
+          } else if (bestMode === 1) {
+            for (let k = pts.length - 2; k >= 0; k--) chain.push([pts[k][0], pts[k][1]]);
+          } else if (bestMode === 2) {
+            for (let k = pts.length - 2; k >= 0; k--) chain.unshift([pts[k][0], pts[k][1]]);
+          } else {
+            for (let k = 1; k < pts.length; k++) chain.unshift([pts[k][0], pts[k][1]]);
+          }
+          merges++;
+          extended = true;
+        }
+      }
+      if (merges > 0) stitchedChains++;
+      let isClosed = false;
+      if (chain.length >= 3) {
+        const dClose = Math.hypot(chain[0][0] - chain[chain.length - 1][0], chain[0][1] - chain[chain.length - 1][1]);
+        if (dClose <= tolMm) {
+          chain.pop();
+          isClosed = true;
+          if (chain.length >= 3) closedLoopsSnapped++;
+        }
+      }
+      if (chain.length >= 2) {
+        result.push({ layer, closed: isClosed, points: chain });
+      }
+    }
+  }
+  return { polylines: result, stitchedChains, closedLoopsSnapped };
+}
+
+function getPolyBBox(pts: Pt2D[]): { minX: number; minY: number; maxX: number; maxY: number } {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const x = pts[i][0], y = pts[i][1];
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  return { minX, minY, maxX, maxY };
+}
+
+/**
+ * Robust containment check using multiple distributed vertices + edge midpoints so a hole
+ * sharing an edge or corner vertex with an outer contour never misclassifies its depth.
+ */
+function isPolyInsidePolyRobust(inner: Pt2D[], outer: Pt2D[], outerBox?: { minX: number; minY: number; maxX: number; maxY: number }): boolean {
+  if (inner.length < 3 || outer.length < 3) return false;
+  if (outerBox) {
+    const ib = getPolyBBox(inner);
+    if (ib.minX < outerBox.minX - 0.1 || ib.maxX > outerBox.maxX + 0.1 || ib.minY < outerBox.minY - 0.1 || ib.maxY > outerBox.maxY + 0.1) {
+      return false;
+    }
+  }
+  const n = inner.length;
+  const probes: Pt2D[] = [];
+  const step = Math.max(1, Math.floor(n / 5));
+  for (let i = 0; i < n && probes.length < 5; i += step) {
+    probes.push(inner[i]);
+  }
+  let insideCount = 0;
+  for (let i = 0; i < probes.length; i++) {
+    if (pointInPolygon2D(probes[i], outer)) insideCount++;
+  }
+  return insideCount * 2 > probes.length;
+}
+
+/**
+ * Total air/rapid travel distance (mm) between consecutive toolpaths starting from origin (0,0).
+ */
+export function computeTotalRapidTravelMm(polylines: LaserOptimizablePolyline[]): number {
+  let curX = 0;
+  let curY = 0;
+  let travel = 0;
+  for (const poly of polylines) {
+    if (!poly.points || poly.points.length < 2) continue;
+    const start = poly.points[0];
+    const end = poly.closed ? start : poly.points[poly.points.length - 1];
+    travel += Math.hypot(start[0] - curX, start[1] - curY);
+    curX = end[0];
+    curY = end[1];
+  }
+  return Number(travel.toFixed(1));
+}
+
+function classifyLayerPriority(layerName: string): number {
+  const u = (layerName || 'CUT').toUpperCase();
+  if (u.includes('GUIDE') || u.includes('REF') || u.includes('FRAME_ONLY')) return 4;
+  if (u.includes('ENGRAVE') || u.includes('ETCH') || u.includes('RASTER') || u.includes('FILL') || u.includes('TEXT')) return 0;
+  if (u.includes('SCORE') || u.includes('CREASE') || u.includes('MARK') || u.includes('FOLD')) return 1;
+  return 2; // CUT
+}
+
+function reversePolylineWithBulges<T extends LaserOptimizablePolyline>(poly: T): T {
+  const n = poly.points.length;
+  const revPts = poly.points.slice().reverse();
+  if (!poly.bulges || poly.bulges.length !== n) {
+    return { ...poly, points: revPts };
+  }
+  // When reversing a polyline, segment k's bulge moves to the opposite edge endpoint with negated sign
+  const revBulges = new Array<number>(n).fill(0);
+  if (poly.closed) {
+    for (let i = 0; i < n; i++) {
+      const origSegStart = (n - 2 - i + n) % n;
+      revBulges[i] = -(poly.bulges[origSegStart] ?? 0);
+    }
+  } else {
+    for (let i = 0; i < n - 1; i++) {
+      const origSegStart = n - 2 - i;
+      revBulges[i] = -(poly.bulges[origSegStart] ?? 0);
+    }
+  }
+  return { ...poly, points: revPts, bulges: revBulges };
+}
+
+/**
+ * Industrial laser-cutting topology & travel optimizer:
+ * 1) Process order: ENGRAVE -> SCORE -> inner CUT holes (deepest first) -> outer CUT perimeters -> GUIDE.
+ * 2) Winding normalization: outer closed CUT loops CCW (positive area), inner holes CW (negative area), preserving arc bulges.
+ * 3) Greedy nearest-neighbor travel ordering within each tier, reversing open paths when closer from their end.
+ */
+export function normalizeAndOrderCutPaths<T extends LaserOptimizablePolyline>(
+  polylines: T[]
+): T[] {
+  if (polylines.length <= 1) return polylines.slice();
+
+  const cutClosedIndices: number[] = [];
+  const meta = polylines.map((p, idx) => {
+    const pri = classifyLayerPriority(p.layer);
+    const area = p.closed && p.points.length >= 3 ? Math.abs(computeSignedPolygonArea(p.points)) : 0;
+    const box = getPolyBBox(p.points);
+    if (pri === 2 && p.closed && p.points.length >= 3 && area > 0.01) {
+      cutClosedIndices.push(idx);
+    }
+    return { pri, area, box, depth: 0 };
+  });
+
+  // Compute true polygon nesting depth across closed CUT loops
+  for (let i = 0; i < cutClosedIndices.length; i++) {
+    const ci = cutClosedIndices[i];
+    const mInner = meta[ci];
+    let depth = 0;
+    for (let j = 0; j < cutClosedIndices.length; j++) {
+      if (i === j) continue;
+      const cj = cutClosedIndices[j];
+      const mOuter = meta[cj];
+      if (mOuter.area <= mInner.area * 1.005) continue;
+      if (isPolyInsidePolyRobust(polylines[ci].points, polylines[cj].points, mOuter.box)) {
+        depth++;
+      }
+    }
+    mInner.depth = depth;
+  }
+
+  // Group into ordered execution tiers: ENGRAVE -> SCORE -> CUT holes (deepest first) -> CUT outers -> GUIDE
+  const tiers = new Map<string, { sortRank: number; items: T[] }>();
+  for (let idx = 0; idx < polylines.length; idx++) {
+    let poly = polylines[idx];
+    const m = meta[idx];
+    let tierKey: string;
+    let sortRank: number;
+    if (m.pri === 0) {
+      tierKey = 'ENGRAVE';
+      sortRank = 0;
+    } else if (m.pri === 1) {
+      tierKey = 'SCORE';
+      sortRank = 100;
+    } else if (m.pri === 2) {
+      if (poly.closed && poly.points.length >= 3) {
+        const isInnerHole = m.depth % 2 === 1;
+        const signed = computeSignedPolygonArea(poly.points);
+        // Normalize winding: outer CCW (+area), inner hole CW (-area)
+        if ((isInnerHole && signed > 0) || (!isInnerHole && signed < 0)) {
+          poly = reversePolylineWithBulges(poly);
+        }
+        // Cut deepest nested holes FIRST, outer depth 0 LAST
+        sortRank = 200 + Math.max(0, 50 - m.depth);
+        tierKey = `CUT_D${m.depth}`;
+      } else {
+        // Open cut slots/tabs before outer closed perimeters
+        sortRank = 249;
+        tierKey = 'CUT_OPEN';
+      }
+    } else {
+      tierKey = 'GUIDE';
+      sortRank = 900;
+    }
+    let bucket = tiers.get(tierKey);
+    if (!bucket) {
+      bucket = { sortRank, items: [] };
+      tiers.set(tierKey, bucket);
+    }
+    bucket.items.push(poly);
+  }
+
+  const orderedTiers = Array.from(tiers.values()).sort((a, b) => a.sortRank - b.sortRank);
+  const output: T[] = [];
+  let curX = 0;
+  let curY = 0;
+
+  for (const tier of orderedTiers) {
+    const pool = tier.items;
+    const used = new Uint8Array(pool.length);
+    for (let step = 0; step < pool.length; step++) {
+      let bestIdx = -1;
+      let bestDistSq = Infinity;
+      let bestReverse = false;
+      for (let j = 0; j < pool.length; j++) {
+        if (used[j]) continue;
+        const p = pool[j];
+        if (!p.points || p.points.length < 2) continue;
+        const s = p.points[0];
+        const ds = (s[0] - curX) * (s[0] - curX) + (s[1] - curY) * (s[1] - curY);
+        if (ds < bestDistSq) {
+          bestDistSq = ds;
+          bestIdx = j;
+          bestReverse = false;
+        }
+        if (!p.closed && (!p.bulges || !p.bulges.some((b) => Math.abs(b) > 1e-5))) {
+          const e = p.points[p.points.length - 1];
+          const de = (e[0] - curX) * (e[0] - curX) + (e[1] - curY) * (e[1] - curY);
+          if (de < bestDistSq) {
+            bestDistSq = de;
+            bestIdx = j;
+            bestReverse = true;
+          }
+        }
+      }
+      if (bestIdx < 0) break;
+      used[bestIdx] = 1;
+      let chosen = pool[bestIdx];
+      if (bestReverse) chosen = reversePolylineWithBulges(chosen);
+      output.push(chosen);
+      const endPt = chosen.closed ? chosen.points[0] : chosen.points[chosen.points.length - 1];
+      curX = endPt[0];
+      curY = endPt[1];
+    }
+  }
+  return output;
+}
+
+/**
  * Full deterministic laser-cutting path optimization pipeline:
  * 1) Cleanup & close near-closed loops
  * 2) Remove duplicate overlapping cut segments (Arabic stroke welding hygiene)
@@ -550,9 +906,9 @@ export function optimizePolylinesForLaser(
   options: LaserPathOptimizationOptions = {}
 ): { polylines: LaserOptimizablePolyline[]; stats: LaserPathOptimizationStats } {
   const {
-    simplifyToleranceMm = 0.08,
+    simplifyToleranceMm = 0.035,
     enableArcFitting = true,
-    arcFitToleranceMm = 0.09,
+    arcFitToleranceMm = 0.04,
     kerfCompensationMm = 0,
     weldDuplicateSegments = true,
     closeSnapToleranceMm = 0.08,
@@ -575,30 +931,36 @@ export function optimizePolylinesForLaser(
   }
 
   let working = cleaned;
+  const rapidTravelMmBefore = computeTotalRapidTravelMm(working);
   let duplicatesRemoved = 0;
   let commonLineLengthSavedMm = 0;
+  let stitchedChains = 0;
   if (weldDuplicateSegments) {
     const res = deduplicateCommonLineSegments(working, Math.max(0.05, closeSnapToleranceMm));
     working = res.polylines;
     duplicatesRemoved = res.duplicatesRemoved;
     commonLineLengthSavedMm = res.commonLineLengthSavedMm;
+    const stitched = stitchOpenPolylines(working, Math.max(0.05, closeSnapToleranceMm));
+    working = stitched.polylines;
+    stitchedChains = stitched.stitchedChains;
+    closedLoopsSnapped += stitched.closedLoopsSnapped;
   }
 
-  // Classify inner holes strictly inside another closed CUT contour for kerf sign flipping
+  // Classify inner holes robustly inside outer closed CUT contours for kerf sign flipping
   let kerfAppliedCount = 0;
   const closedCutPolys = working.filter((p) => p.closed && p.points.length >= 3 && p.layer.toUpperCase().includes('CUT'));
+  const closedCutBoxes = closedCutPolys.map((p) => ({ poly: p, box: getPolyBBox(p.points), area: Math.abs(computeSignedPolygonArea(p.points)) }));
   if (Math.abs(kerfCompensationMm) >= 0.01 && closedCutPolys.length > 0) {
     working = working.map((poly) => {
       if (!poly.closed || poly.points.length < 3 || !poly.layer.toUpperCase().includes('CUT')) {
         return poly;
       }
-      const probe = poly.points[0];
       let nestingDepth = 0;
       const myAbsArea = Math.abs(computeSignedPolygonArea(poly.points));
-      for (const other of closedCutPolys) {
-        if (other === poly) continue;
-        if (Math.abs(computeSignedPolygonArea(other.points)) <= myAbsArea) continue;
-        if (pointInPolygon2D(probe, other.points)) nestingDepth++;
+      for (const other of closedCutBoxes) {
+        if (other.poly === poly) continue;
+        if (other.area <= myAbsArea * 1.005) continue;
+        if (isPolyInsidePolyRobust(poly.points, other.poly.points, other.box)) nestingDepth++;
       }
       const isInnerHole = nestingDepth % 2 === 1;
       kerfAppliedCount++;
@@ -611,7 +973,7 @@ export function optimizePolylinesForLaser(
 
   let verticesAfter = 0;
   let arcsFitted = 0;
-  const finalized: LaserOptimizablePolyline[] = working.map((poly) => {
+  const fittedList: LaserOptimizablePolyline[] = working.map((poly) => {
     const simplified =
       simplifyToleranceMm > 0
         ? simplifyPolylineRDP(poly.points, poly.closed, simplifyToleranceMm)
@@ -633,6 +995,10 @@ export function optimizePolylinesForLaser(
     };
   });
 
+  // Order paths strictly inside-out (ENGRAVE -> SCORE -> CUT holes deepest-first -> CUT outers -> GUIDE)
+  const finalized = normalizeAndOrderCutPaths(fittedList);
+  const rapidTravelMmAfter = computeTotalRapidTravelMm(finalized);
+
   const reductionPercent =
     verticesBefore > 0
       ? Number(Math.max(0, ((verticesBefore - verticesAfter) / verticesBefore) * 100).toFixed(1))
@@ -649,6 +1015,9 @@ export function optimizePolylinesForLaser(
       closedLoopsSnapped,
       kerfAppliedCount,
       reductionPercent,
+      stitchedChains,
+      rapidTravelMmBefore,
+      rapidTravelMmAfter,
     },
   };
 }
@@ -682,7 +1051,8 @@ export function serializeOptimizedPolylinesToR12Dxf(polylines: LaserOptimizableP
       );
       const bulge = poly.bulges?.[i] ?? 0;
       if (Math.abs(bulge) > 1e-5 && Number.isFinite(bulge)) {
-        chunks.push('42', bulge.toFixed(6));
+        // Flipping Y (screen Y-down -> DXF Y-up) reverses arc bulge handedness
+        chunks.push('42', (-bulge).toFixed(6));
       }
     }
     chunks.push('0', 'SEQEND', '8', layerName);

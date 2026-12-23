@@ -329,10 +329,25 @@ export function generateKerfCalibrationCard(thicknessMm = 3): {
   );
 
   const dxfLines: string[] = [
+    '999', 'AXIS LAB PRO - Kerf Test Card DXF (AutoCAD R12 AC1009, mm)',
     '0', 'SECTION', '2', 'HEADER',
     '9', '$ACADVER', '1', 'AC1009',
-    '9', '$INSUNITS', '70', '4',
-    '0', 'ENDSEC', '0', 'SECTION', '2', 'ENTITIES',
+    '9', '$EXTMIN', '10', '0.0000', '20', '0.0000', '30', '0.0',
+    '9', '$EXTMAX', '10', widthMm.toFixed(4), '20', heightMm.toFixed(4), '30', '0.0',
+    '9', '$LIMMIN', '10', '0.0000', '20', '0.0000',
+    '9', '$LIMMAX', '10', widthMm.toFixed(4), '20', heightMm.toFixed(4),
+    '0', 'ENDSEC',
+    '0', 'SECTION', '2', 'TABLES',
+    '0', 'TABLE', '2', 'LTYPE', '70', '1',
+    '0', 'LTYPE', '2', 'CONTINUOUS', '70', '0', '3', 'Solid line', '72', '65', '73', '0', '40', '0.0',
+    '0', 'ENDTAB',
+    '0', 'TABLE', '2', 'LAYER', '70', '3',
+    '0', 'LAYER', '2', '0', '70', '0', '62', '7', '6', 'CONTINUOUS',
+    '0', 'LAYER', '2', 'CUT', '70', '0', '62', '1', '6', 'CONTINUOUS',
+    '0', 'LAYER', '2', 'SCORE', '70', '0', '62', '5', '6', 'CONTINUOUS',
+    '0', 'ENDTAB',
+    '0', 'ENDSEC',
+    '0', 'SECTION', '2', 'ENTITIES',
   ];
   const pushRectDxf = (x: number, y: number, w: number, h: number, layer = 'CUT') => {
     const pts: Array<[number, number]> = [
@@ -341,11 +356,11 @@ export function generateKerfCalibrationCard(thicknessMm = 3): {
       [x + w, heightMm - (y + h)],
       [x, heightMm - (y + h)],
     ];
-    dxfLines.push('0', 'POLYLINE', '8', layer, '66', '1', '70', '1');
+    dxfLines.push('0', 'POLYLINE', '8', layer, '62', layer === 'SCORE' ? '5' : '1', '66', '1', '10', '0.0', '20', '0.0', '30', '0.0', '70', '1');
     for (const [px, py] of pts) {
-      dxfLines.push('0', 'VERTEX', '8', layer, '10', px.toFixed(3), '20', py.toFixed(3));
+      dxfLines.push('0', 'VERTEX', '8', layer, '62', layer === 'SCORE' ? '5' : '1', '10', px.toFixed(4), '20', py.toFixed(4), '30', '0.0');
     }
-    dxfLines.push('0', 'SEQEND');
+    dxfLines.push('0', 'SEQEND', '8', layer);
   };
 
   pushRectDxf(0, 0, widthMm, heightMm, 'CUT');
@@ -362,12 +377,12 @@ export function generateKerfCalibrationCard(thicknessMm = 3): {
     scorePaths.push(
       `<text x="${(sx + slotW * 0.5).toFixed(2)}" y="${(sy - 2.6).toFixed(2)}" text-anchor="middle" fill="#38bdf8" font-size="2.7" font-family="monospace" data-layer="SCORE">-${k.toFixed(2)}</text>`
     );
-    dxfLines.push('0', 'POLYLINE', '8', 'CUT', '66', '1', '70', '0');
-    dxfLines.push('0', 'VERTEX', '8', 'CUT', '10', sx.toFixed(3), '20', '0.000');
-    dxfLines.push('0', 'VERTEX', '8', 'CUT', '10', sx.toFixed(3), '20', slotDepth.toFixed(3));
-    dxfLines.push('0', 'VERTEX', '8', 'CUT', '10', (sx + slotW).toFixed(3), '20', slotDepth.toFixed(3));
-    dxfLines.push('0', 'VERTEX', '8', 'CUT', '10', (sx + slotW).toFixed(3), '20', '0.000');
-    dxfLines.push('0', 'SEQEND');
+    dxfLines.push('0', 'POLYLINE', '8', 'CUT', '62', '1', '66', '1', '10', '0.0', '20', '0.0', '30', '0.0', '70', '0');
+    dxfLines.push('0', 'VERTEX', '8', 'CUT', '62', '1', '10', sx.toFixed(4), '20', '0.0000', '30', '0.0');
+    dxfLines.push('0', 'VERTEX', '8', 'CUT', '62', '1', '10', sx.toFixed(4), '20', slotDepth.toFixed(4), '30', '0.0');
+    dxfLines.push('0', 'VERTEX', '8', 'CUT', '62', '1', '10', (sx + slotW).toFixed(4), '20', slotDepth.toFixed(4), '30', '0.0');
+    dxfLines.push('0', 'VERTEX', '8', 'CUT', '62', '1', '10', (sx + slotW).toFixed(4), '20', '0.0000', '30', '0.0');
+    dxfLines.push('0', 'SEQEND', '8', 'CUT');
   });
 
   dxfLines.push('0', 'ENDSEC', '0', 'EOF');

@@ -786,7 +786,7 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
 
   const usableW = Math.max(20, sheetWidth - sheetMargin * 2);
   const usableH = Math.max(20, sheetHeight - sheetMargin * 2);
-  const sheetGapMm = 40;
+  const sheetGapMm = 100; // Mirrors MULTI_SHEET_GAP_MM (kept literal for serialized Blob Worker scope)
 
   const sheets = [[]];
   const placements = [];
@@ -923,13 +923,12 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
 
         const candPoints = [];
         const seenAnchors = new Set();
-        const isSmallOrMedium = part.area < 28000 || Math.max(reqW, reqH) <= 220;
+        const isSmallOrMedium = part.area < 38000 || Math.max(reqW, reqH) <= 260;
         const isHighFillBoxPanel = !part.isTopper && (geom.fillRatio || 1) >= 0.86;
-        const maxAnchors = isHighFillBoxPanel
-          ? Math.min(96, Math.max(48, 36 + placedOnSheet.length * 4))
-          : hasPlacedConcave || !geom.isAxisAlignedRect
-            ? (isSmallFiller ? 200 : Math.max(156, 88 + placedOnSheet.length * 4))
-            : 72;
+        const maxAnchors =
+          hasPlacedConcave || !geom.isAxisAlignedRect
+            ? (isSmallFiller ? 280 : isHighFillBoxPanel ? Math.min(200, Math.max(120, 72 + placedOnSheet.length * 5)) : Math.max(220, 110 + placedOnSheet.length * 5))
+            : Math.min(128, Math.max(64, 48 + placedOnSheet.length * 4));
         const pushCand = (ax, ay, limit = maxAnchors) => {
           if (candPoints.length >= limit) return;
           if (ax < -1e-4 || ay < -1e-4 || ax + reqW > usableW + 1e-4 || ay + reqH > usableH + 1e-4) return;
@@ -939,69 +938,71 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
           candPoints.push({ x: ax, y: ay });
         };
 
-        // TIER 0 (Guaranteed Outer-Box Anchors for EVERY placed part so no interior bay is ever starved!)
-        pushCand(0, 0);
+        // TIER 0 (Outer-box anchors — capped so interior concave pocket probes are NEVER starved!)
+        const outerLimit = hasPlacedConcave ? Math.floor(maxAnchors * 0.45) : maxAnchors;
+        pushCand(0, 0, outerLimit);
         if (placedOnSheet.length > 0) {
-          pushCand(sheetMaxX, 0);
-          pushCand(0, sheetMaxY);
+          pushCand(sheetMaxX, 0, outerLimit);
+          pushCand(0, sheetMaxY, outerLimit);
         }
-        // Push primary right/bottom corners of all top-level placed parts FIRST
-        for (let i = 0; i < placedOnSheet.length; i++) {
+        for (let i = 0; i < placedOnSheet.length && candPoints.length < outerLimit; i++) {
           const pl = placedOnSheet[i];
           if (pl.nestedInParentIdx >= 0) continue;
-          pushCand(pl.x + pl.w, pl.y);
-          pushCand(pl.x, pl.y + pl.h);
-          pushCand(pl.x + pl.w - reqW, pl.y + pl.h);
-          pushCand(pl.x + pl.w, pl.y + pl.h - reqH);
+          pushCand(pl.x + pl.w, pl.y, outerLimit);
+          pushCand(pl.x, pl.y + pl.h, outerLimit);
+          pushCand(pl.x + pl.w - reqW, pl.y + pl.h, outerLimit);
+          pushCand(pl.x + pl.w, pl.y + pl.h - reqH, outerLimit);
         }
-        for (let i = 0; i < placedOnSheet.length; i++) {
+        for (let i = 0; i < placedOnSheet.length && candPoints.length < outerLimit; i++) {
           const pl = placedOnSheet[i];
           if (pl.nestedInParentIdx >= 0) continue;
-          pushCand(pl.x + pl.w, 0);
-          pushCand(0, pl.y + pl.h);
+          pushCand(pl.x + pl.w, 0, outerLimit);
+          pushCand(0, pl.y + pl.h, outerLimit);
         }
 
-        // TIER 2 (SVGNest Concave Pocket & Stick-Corridor Anchors — FOR ALL SHAPES including box panels!)
+        // TIER 2 (Concave Pocket, Stick-Corridor, Arch Shoulder, Crescent Bay & Corner-Triangle Anchors — FOR ALL SHAPES including box panels!)
         if (hasPlacedConcave && placedOnSheet.length > 0) {
-          const interiorLimit = Math.max(candPoints.length + 48, maxAnchors - 28);
-          for (let i = 0; i < placedOnSheet.length; i++) {
-            if (candPoints.length >= interiorLimit) break;
+          const interiorLimit = Math.max(candPoints.length + 64, Math.floor(maxAnchors * 0.85));
+          for (let i = 0; i < placedOnSheet.length && candPoints.length < interiorLimit; i++) {
             const pl = placedOnSheet[i];
             if (pl.nestedInParentIdx >= 0 || pl.isAxisAlignedRect) continue;
 
-            // Left & right stick corridors (both top-left and right-edge aligned so panels & picks fit tight!)
-            pushCand(pl.x + 2, pl.y + pl.h * 0.62, interiorLimit);
-            pushCand(pl.x + pl.w - reqW - 2, pl.y + pl.h * 0.62, interiorLimit);
+            // Left/right stick corridors & upper shoulders (fills triangles beside circles, arches, toppers & sticks!)
+            pushCand(pl.x + 2, pl.y + pl.h * 0.52, interiorLimit);
+            pushCand(pl.x + pl.w - reqW - 2, pl.y + pl.h * 0.52, interiorLimit);
+            pushCand(pl.x + 2, pl.y + pl.h * 0.64, interiorLimit);
+            pushCand(pl.x + pl.w - reqW - 2, pl.y + pl.h * 0.64, interiorLimit);
+            pushCand(pl.x + 2, pl.y + pl.h * 0.76, interiorLimit);
+            pushCand(pl.x + pl.w - reqW - 2, pl.y + pl.h * 0.76, interiorLimit);
             pushCand(pl.x + 2, pl.y + pl.h - reqH, interiorLimit);
             pushCand(pl.x + pl.w - reqW - 2, pl.y + pl.h - reqH, interiorLimit);
-            pushCand(pl.x + pl.w * 0.08, pl.y + pl.h * 0.54, interiorLimit);
-            pushCand(pl.x + pl.w * 0.58, pl.y + pl.h * 0.54, interiorLimit);
-            pushCand(pl.x + pl.w * 0.20, pl.y + pl.h * 0.08, interiorLimit);
-            pushCand(pl.x + pl.w * 0.56, pl.y + pl.h * 0.08, interiorLimit);
-            // Opposite-orientation head-to-toe slot
-            pushCand(pl.x + pl.w * 0.5 - reqW * 0.5, pl.y + pl.h * 0.60, interiorLimit);
+            // Upper corners (arch / hexagon / octagon / circle shoulders)
+            pushCand(pl.x + 1, pl.y + 1, interiorLimit);
+            pushCand(pl.x + pl.w - reqW - 1, pl.y + 1, interiorLimit);
+            // Center gap (between two-stick topper legs / inside crescent bay)
+            pushCand(pl.x + pl.w * 0.5 - reqW * 0.5, pl.y + pl.h - reqH, interiorLimit);
+            pushCand(pl.x + pl.w * 0.5 - reqW * 0.5, pl.y + pl.h * 0.56, interiorLimit);
             pushCand(pl.x + pl.w * 0.5 - reqW * 0.5, pl.y + pl.h * 0.36 - reqH * 0.4, interiorLimit);
+            pushCand(pl.x + pl.w * 0.20, pl.y + pl.h * 0.25, interiorLimit);
+            pushCand(pl.x + pl.w * 0.58, pl.y + pl.h * 0.25, interiorLimit);
 
-            // TIER 3 (Deepnest Diagonal Hypotenuse / Slanted Edge-Mating Anchors for triangles & wedges!)
-            if (pl.fillRatio < 0.78 && pl.rawWorldPoly && pl.rawWorldPoly.length >= 3) {
+            // TIER 3 (Diagonal Hypotenuse / Slanted Edge-Mating Anchors for hex, octagon, star, arch, crescent, triangles!)
+            if (pl.fillRatio < 0.86 && pl.rawWorldPoly && pl.rawWorldPoly.length >= 3) {
               const rwp = pl.rawWorldPoly;
               const edgeCount = rwp.length;
-              const eStep = Math.max(1, Math.floor(edgeCount / 10));
+              const eStep = Math.max(1, Math.floor(edgeCount / 12));
               for (let e = 0; e < edgeCount && candPoints.length < interiorLimit; e += eStep) {
                 const a = rwp[e];
                 const b = rwp[(e + 1) % edgeCount];
                 const dx = b.x - a.x;
                 const dy = b.y - a.y;
-                if (Math.abs(dx) > 6 && Math.abs(dy) > 6) {
-                  const fracs = [0.25, 0.5, 0.75];
-                  for (let f = 0; f < fracs.length; f++) {
-                    const mx = a.x + dx * fracs[f];
-                    const my = a.y + dy * fracs[f];
-                    pushCand(mx, my, interiorLimit);
-                    pushCand(mx - reqW, my, interiorLimit);
-                    pushCand(mx, my - reqH, interiorLimit);
-                    pushCand(mx - reqW, my - reqH, interiorLimit);
-                  }
+                if (Math.abs(dx) > 5 && Math.abs(dy) > 5) {
+                  const mx = a.x + dx * 0.5;
+                  const my = a.y + dy * 0.5;
+                  pushCand(mx, my, interiorLimit);
+                  pushCand(mx - reqW, my, interiorLimit);
+                  pushCand(mx, my - reqH, interiorLimit);
+                  pushCand(mx - reqW, my - reqH, interiorLimit);
                 }
               }
             }
@@ -1011,8 +1012,8 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
           if (isSmallOrMedium && sheetMaxX > reqW + 4 && sheetMaxY > reqH + 4 && candPoints.length < interiorLimit) {
             const maxGx = Math.min(sheetMaxX - reqW, usableW - reqW);
             const maxGy = Math.min(sheetMaxY - reqH, usableH - reqH);
-            const cols = Math.min(isSmallFiller ? 10 : 7, Math.max(2, Math.floor(maxGx / Math.max(18, reqW * 0.55))));
-            const rows = Math.min(isSmallFiller ? 8 : 6, Math.max(2, Math.floor(maxGy / Math.max(18, reqH * 0.55))));
+            const cols = Math.min(isSmallFiller ? 12 : 9, Math.max(3, Math.floor(maxGx / Math.max(16, reqW * 0.5))));
+            const rows = Math.min(isSmallFiller ? 10 : 8, Math.max(3, Math.floor(maxGy / Math.max(16, reqH * 0.5))));
             const sxStep = maxGx / Math.max(1, cols);
             const syStep = maxGy / Math.max(1, rows);
             for (let r = 0; r <= rows && candPoints.length < interiorLimit; r++) {
@@ -1053,46 +1054,40 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
           }
           if (collides) continue;
 
-          // Pre-scoring diagonal + orthogonal tuck slide so concave & triangle pieces settle deep into pockets!
-          if (placedOnSheet.length > 0 && (hasPlacedConcave || !geom.isAxisAlignedRect) && (cx > 4.0 || cy > 4.0)) {
-            const st = 5.0;
-            while (cx - st >= 0 && cy - st >= 0) {
-              const tx = cx - st;
-              const ty = cy - st;
-              let hit = false;
-              for (let p = 0; p < placedOnSheet.length; p++) {
-                if (polygonsCollide(placedOnSheet[p], tx, ty, reqW, reqH, geom)) {
-                  hit = true;
-                  break;
+          // Pre-scoring multi-scale diagonal + orthogonal tuck slide so concave & triangle pieces hug curved/angled edges!
+          if (placedOnSheet.length > 0 && (hasPlacedConcave || !geom.isAxisAlignedRect) && (cx > 2.0 || cy > 2.0)) {
+            const tuckSteps = [5.0, 1.5, 0.5];
+            for (let ts = 0; ts < tuckSteps.length; ts++) {
+              const st = tuckSteps[ts];
+              while (cx - st >= 0 && cy - st >= 0) {
+                const tx = cx - st;
+                const ty = cy - st;
+                let hit = false;
+                for (let p = 0; p < placedOnSheet.length; p++) {
+                  if (polygonsCollide(placedOnSheet[p], tx, ty, reqW, reqH, geom)) { hit = true; break; }
                 }
+                if (hit) break;
+                cx = tx;
+                cy = ty;
               }
-              if (hit) break;
-              cx = tx;
-              cy = ty;
-            }
-            while (cx - st >= 0) {
-              const tx = cx - st;
-              let hit = false;
-              for (let p = 0; p < placedOnSheet.length; p++) {
-                if (polygonsCollide(placedOnSheet[p], tx, cy, reqW, reqH, geom)) {
-                  hit = true;
-                  break;
+              while (cx - st >= 0) {
+                const tx = cx - st;
+                let hit = false;
+                for (let p = 0; p < placedOnSheet.length; p++) {
+                  if (polygonsCollide(placedOnSheet[p], tx, cy, reqW, reqH, geom)) { hit = true; break; }
                 }
+                if (hit) break;
+                cx = tx;
               }
-              if (hit) break;
-              cx = tx;
-            }
-            while (cy - st >= 0) {
-              const ty = cy - st;
-              let hit = false;
-              for (let p = 0; p < placedOnSheet.length; p++) {
-                if (polygonsCollide(placedOnSheet[p], cx, ty, reqW, reqH, geom)) {
-                  hit = true;
-                  break;
+              while (cy - st >= 0) {
+                const ty = cy - st;
+                let hit = false;
+                for (let p = 0; p < placedOnSheet.length; p++) {
+                  if (polygonsCollide(placedOnSheet[p], cx, ty, reqW, reqH, geom)) { hit = true; break; }
                 }
+                if (hit) break;
+                cy = ty;
               }
-              if (hit) break;
-              cy = ty;
             }
           }
 
@@ -1100,8 +1095,8 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
           const growsY = placedOnSheet.length > 0 ? Math.max(0, cy + reqH - sheetMaxY) : 0;
           const fitsInsideCluster = placedOnSheet.length > 0 && growsX <= 0.5 && growsY <= 0.5;
           const zeroExpansionBonus = fitsInsideCluster
-            ? -(part.area * 1.1 + 6800 * compactFirstWeight)
-            : (growsX + growsY) * 20.0;
+            ? -(part.area * 1.15 + 7600 * compactFirstWeight)
+            : (growsX + growsY) * 24.0;
 
           const curMaxX = cx + reqW > sheetMaxX ? cx + reqW : sheetMaxX;
           const curMaxY = cy + reqH > sheetMaxY ? cy + reqH : sheetMaxY;
@@ -1111,10 +1106,10 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
           const radialDist = Math.hypot(cx + reqW * 0.5, cy + reqH * 0.5);
 
           const tightGroupingScore =
-            (radialDist * 14.0 - contact * 26.0) * compactFirstWeight +
-            (cy * 2.2 + cx) +
+            (radialDist * 13.0 - contact * 28.0) * compactFirstWeight +
+            (cy * 2.1 + cx) +
             zeroExpansionBonus;
-          const sheetAreaUsageScore = (envelopeArea * 0.36) / compactFirstWeight;
+          const sheetAreaUsageScore = (envelopeArea * 0.44) / compactFirstWeight;
           const posScore = tightGroupingScore + sheetAreaUsageScore;
 
           if (posScore < bestScore) {
@@ -1324,18 +1319,34 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
 
     const canSlideItem = (idx, testX, testY) => {
       const item = placedOnSheet[idx];
+      if (testX < 0 || testY < 0 || testX + item.w > usableW || testY + item.h > usableH) return false;
+      const dx = testX - item.x;
+      const dy = testY - item.y;
       const kids = kidsMap.get(idx);
+      const family = new Set(kids ? [idx, ...kids] : [idx]);
+      if (kids) {
+        for (let c = 0; c < kids.length; c++) {
+          const kd = placedOnSheet[kids[c]];
+          const kx = kd.x + dx;
+          const ky = kd.y + dy;
+          if (kx < 0 || ky < 0 || kx + kd.w > usableW || ky + kd.h > usableH) return false;
+        }
+      }
       for (let q = 0; q < placedOnSheet.length; q++) {
-        if (q === idx) continue;
-        if (kids && kids.includes(q)) continue;
-        if (placedOnSheet[q].nestedInParentIdx >= 0) continue; // moves with its own parent
+        if (family.has(q)) continue;
         if (polygonsCollide(placedOnSheet[q], testX, testY, item.w, item.h, item.geom)) return false;
+        if (kids) {
+          for (let c = 0; c < kids.length; c++) {
+            const kd = placedOnSheet[kids[c]];
+            if (polygonsCollide(placedOnSheet[q], kd.x + dx, kd.y + dy, kd.w, kd.h, kd.geom)) return false;
+          }
+        }
       }
       return true;
     };
 
-    const compSteps = [6.0, 2.0, 0.5];
-    for (let sweep = 0; sweep < 2; sweep++) {
+    const compSteps = [8.0, 3.0, 1.0, 0.35];
+    for (let sweep = 0; sweep < 4; sweep++) {
       let movedAny = false;
       const order = Array.from({ length: placedOnSheet.length }, (_, i) => i)
         .filter((i) => placedOnSheet[i].nestedInParentIdx < 0)
@@ -1348,6 +1359,8 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
         for (let s = 0; s < compSteps.length; s++) {
           const st = compSteps[s];
           while (nx - st >= 0 && ny - st >= 0 && canSlideItem(idx, nx - st, ny - st)) { nx -= st; ny -= st; }
+          while (nx - st >= 0 && ny - st * 0.5 >= 0 && canSlideItem(idx, nx - st, ny - st * 0.5)) { nx -= st; ny -= st * 0.5; }
+          while (nx - st * 0.5 >= 0 && ny - st >= 0 && canSlideItem(idx, nx - st * 0.5, ny - st)) { nx -= st * 0.5; ny -= st; }
           while (nx - st >= 0 && canSlideItem(idx, nx - st, ny)) { nx -= st; }
           while (ny - st >= 0 && canSlideItem(idx, nx, ny - st)) { ny -= st; }
         }
@@ -1359,6 +1372,166 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
       if (!movedAny) break;
     }
 
+    // Polygon-verified, rotation-aware outlier pocket relocation: pull right/bottom-edge parts back into empty interior pockets
+    const canPlaceGeomAt = (skipIdx, testX, testY, testGeom) => {
+      if (testX < 0 || testY < 0 || testX + testGeom.width > usableW || testY + testGeom.height > usableH) return false;
+      for (let q = 0; q < placedOnSheet.length; q++) {
+        if (q === skipIdx) continue;
+        if (polygonsCollide(placedOnSheet[q], testX, testY, testGeom.width, testGeom.height, testGeom)) return false;
+      }
+      return true;
+    };
+
+    const applyRelocatedItem = (idx, nextX, nextY, nextAngle, nextGeom) => {
+      const item = placedOnSheet[idx];
+      item.x = nextX;
+      item.y = nextY;
+      item.w = nextGeom.width;
+      item.h = nextGeom.height;
+      item.geom = nextGeom;
+      item.isAxisAlignedRect = nextGeom.isAxisAlignedRect;
+      item.fillRatio = nextGeom.fillRatio || 1;
+      item.edgeBounds = nextGeom.edgeBounds;
+      item.rawEdgeBounds = nextGeom.rawEdgeBounds;
+      item.worldPoly = nextGeom.vertices.map((v) => ({ x: v.x + nextX, y: v.y + nextY }));
+      item.rawWorldPoly = nextGeom.rawVertices.map((v) => ({ x: v.x + nextX, y: v.y + nextY }));
+      item.worldHoles = [];
+      if (nextGeom.holes && nextGeom.holes.length > 0) {
+        for (let hIdx = 0; hIdx < nextGeom.holes.length; hIdx++) {
+          const bh = nextGeom.holes[hIdx];
+          item.worldHoles.push({
+            minX: bh.minX + nextX,
+            maxX: bh.maxX + nextX,
+            minY: bh.minY + nextY,
+            maxY: bh.maxY + nextY,
+            poly: bh.poly.map((v) => ({ x: v.x + nextX, y: v.y + nextY })),
+          });
+        }
+      }
+      const pr = placements[item.placementRecordIdx];
+      if (pr) {
+        const sheetOffsetX = shIdx * (sheetWidth + sheetGapMm);
+        const pivotOffsetX = Number.isFinite(nextGeom.originOffsetX) ? nextGeom.originOffsetX : nextGeom.width * 0.5;
+        const pivotOffsetY = Number.isFinite(nextGeom.originOffsetY) ? nextGeom.originOffsetY : nextGeom.height * 0.5;
+        pr.xMm = sheetOffsetX + sheetMargin + nextX + pivotOffsetX;
+        pr.yMm = sheetMargin + nextY + pivotOffsetY;
+        pr.widthMm = nextGeom.rawWidth;
+        pr.heightMm = nextGeom.rawHeight;
+        pr.rotationDeg = ((nextAngle % 360) + 360) % 360;
+      }
+    };
+
+    const topIdsForReloc = Array.from({ length: placedOnSheet.length }, (_, i) => i)
+      .filter((i) => placedOnSheet[i].nestedInParentIdx < 0 && !kidsMap.has(i));
+    if (topIdsForReloc.length >= 4) {
+      const computeSheetBounds = () => {
+        let bx = 0, by = 0;
+        for (let i = 0; i < placedOnSheet.length; i++) {
+          const rx = placedOnSheet[i].x + placedOnSheet[i].w;
+          const ry = placedOnSheet[i].y + placedOnSheet[i].h;
+          if (rx > bx) bx = rx;
+          if (ry > by) by = ry;
+        }
+        return { bx, by };
+      };
+      const initB = computeSheetBounds();
+      const sortedReloc = topIdsForReloc
+        .filter((i) => {
+          const it = placedOnSheet[i];
+          return it.x + it.w >= initB.bx * 0.72 || it.y + it.h >= initB.by * 0.72;
+        })
+        .sort((a, b) => (placedOnSheet[a].w * placedOnSheet[a].h) - (placedOnSheet[b].w * placedOnSheet[b].h))
+        .slice(0, 14);
+
+      for (let ri = 0; ri < sortedReloc.length; ri++) {
+        const idx = sortedReloc[ri];
+        const it = placedOnSheet[idx];
+        const pr = placements[it.placementRecordIdx];
+        if (!pr) continue;
+        const partObj = parts[pr.originalIndex];
+        if (!partObj) continue;
+
+        const curB = computeSheetBounds();
+        const curEnvArea = curB.bx * curB.by;
+        const origX = it.x, origY = it.y, origAngle = pr.rotationDeg || 0;
+        const origDist = Math.hypot(origX + it.w * 0.5, origY + it.h * 0.5);
+        const relocAngles = config.allowRotation90
+          ? resolveUniqueCandidateAngles(partObj, origAngle, true).slice(0, 2)
+          : [origAngle];
+
+        let bestCand = null;
+        let bestEnv = curEnvArea;
+        let bestDist = origDist;
+
+        let otherMaxX = 0, otherMaxY = 0;
+        for (let k = 0; k < placedOnSheet.length; k++) {
+          if (k === idx) continue;
+          const rx = placedOnSheet[k].x + placedOnSheet[k].w;
+          const ry = placedOnSheet[k].y + placedOnSheet[k].h;
+          if (rx > otherMaxX) otherMaxX = rx;
+          if (ry > otherMaxY) otherMaxY = ry;
+        }
+
+        for (let ai = 0; ai < relocAngles.length; ai++) {
+          const ang = relocAngles[ai];
+          const cKey = pr.originalIndex + "_" + ang;
+          let testGeom = geoCache.get(cKey);
+          if (!testGeom) {
+            testGeom = rotateAndNormalizePolygon(partObj.polygon, ang, partSpacing, partObj.holes);
+            geoCache.set(cKey, testGeom);
+          }
+          const searchMaxX = Math.max(0, Math.min(usableW - testGeom.width, curB.bx - testGeom.width));
+          const searchMaxY = Math.max(0, Math.min(usableH - testGeom.height, curB.by - testGeom.height));
+          if (searchMaxX <= 2 && searchMaxY <= 2) continue;
+
+          const probes = [];
+          for (let k = 0; k < placedOnSheet.length; k++) {
+            if (k === idx) continue;
+            const pl = placedOnSheet[k];
+            if (pl.nestedInParentIdx >= 0) continue;
+            if (!pl.isAxisAlignedRect) {
+              probes.push({ x: pl.x + 2, y: pl.y + pl.h * 0.55 });
+              probes.push({ x: pl.x + pl.w - testGeom.width - 2, y: pl.y + pl.h * 0.55 });
+              probes.push({ x: pl.x + pl.w * 0.5 - testGeom.width * 0.5, y: pl.y + pl.h - testGeom.height });
+            }
+          }
+          const stepX = Math.max(22, Math.min(56, searchMaxX / 9));
+          const stepY = Math.max(22, Math.min(56, searchMaxY / 7));
+          for (let gy = 0; gy <= searchMaxY + 0.1; gy += stepY) {
+            for (let gx = 0; gx <= searchMaxX + 0.1; gx += stepX) {
+              probes.push({ x: Math.min(searchMaxX, gx), y: Math.min(searchMaxY, gy) });
+            }
+          }
+
+          for (let pi = 0; pi < probes.length; pi++) {
+            const tx = probes[pi].x;
+            const ty = probes[pi].y;
+            if (tx < 0 || ty < 0 || tx > searchMaxX + 0.1 || ty > searchMaxY + 0.1) continue;
+            if (!canPlaceGeomAt(idx, tx, ty, testGeom)) continue;
+            let fx = tx, fy = ty;
+            for (const st of [6.0, 2.0, 0.5]) {
+              while (fx - st >= 0 && fy - st >= 0 && canPlaceGeomAt(idx, fx - st, fy - st, testGeom)) { fx -= st; fy -= st; }
+              while (fx - st >= 0 && canPlaceGeomAt(idx, fx - st, fy, testGeom)) { fx -= st; }
+              while (fy - st >= 0 && canPlaceGeomAt(idx, fx, fy - st, testGeom)) { fy -= st; }
+            }
+            const nbx = Math.max(otherMaxX, fx + testGeom.width);
+            const nby = Math.max(otherMaxY, fy + testGeom.height);
+            const env = nbx * nby;
+            const dist = Math.hypot(fx + testGeom.width * 0.5, fy + testGeom.height * 0.5);
+            if (env < bestEnv - 200 || (env <= bestEnv + 5 && dist < bestDist - 12)) {
+              bestEnv = env;
+              bestDist = dist;
+              bestCand = { x: fx, y: fy, angle: ang, geom: testGeom };
+              if (env < curEnvArea - 6000) break;
+            }
+          }
+        }
+        if (bestCand) {
+          applyRelocatedItem(idx, bestCand.x, bestCand.y, bestCand.angle, bestCand.geom);
+        }
+      }
+    }
+
     for (let i = 0; i < placedOnSheet.length; i++) {
       const it = placedOnSheet[i];
       if (shIdx === 0) {
@@ -1367,6 +1540,156 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
       }
       totalContactPerimeterMm += computeContactPerimeter(placedOnSheet, it.x, it.y, it.w, it.h, usableW, usableH);
       gravityMomentSum += Math.hypot(it.x + it.w * 0.5, it.y + it.h * 0.5) * (it.w * it.h);
+    }
+  }
+
+  // CROSS-SHEET COMPACTION: pull small/medium parts from overflow sheets back into earlier sheets' empty pockets or holes!
+  if (sheets.length >= 2) {
+    for (let srcIdx = sheets.length - 1; srcIdx >= 1; srcIdx--) {
+      const srcSheet = sheets[srcIdx];
+      const movedIndices = new Set();
+      const candOrder = Array.from({ length: srcSheet.length }, (_, i) => i)
+        .filter((i) => srcSheet[i].nestedInParentIdx < 0)
+        .sort((a, b) => (srcSheet[a].w * srcSheet[a].h) - (srcSheet[b].w * srcSheet[b].h));
+
+      for (let ci = 0; ci < candOrder.length; ci++) {
+        const sItemIdx = candOrder[ci];
+        if (srcSheet.some((x) => x.nestedInParentIdx === sItemIdx)) continue;
+        const sItem = srcSheet[sItemIdx];
+        const pr = placements[sItem.placementRecordIdx];
+        if (!pr) continue;
+        const partObj = parts[pr.originalIndex];
+        if (!partObj) continue;
+        const tryAngles = config.allowRotation90
+          ? resolveUniqueCandidateAngles(partObj, pr.rotationDeg || 0, true).slice(0, 2)
+          : [pr.rotationDeg || 0];
+
+        let placedTarget = null;
+        for (let dstIdx = 0; dstIdx < srcIdx && !placedTarget; dstIdx++) {
+          const dstSheet = sheets[dstIdx];
+          for (let ai = 0; ai < tryAngles.length && !placedTarget; ai++) {
+            const ang = tryAngles[ai];
+            const cKey = pr.originalIndex + "_" + ang;
+            let tg = geoCache.get(cKey);
+            if (!tg) {
+              tg = rotateAndNormalizePolygon(partObj.polygon, ang, partSpacing, partObj.holes);
+              geoCache.set(cKey, tg);
+            }
+            if (tg.width > usableW || tg.height > usableH) continue;
+
+            // Check destination holes first
+            for (let pIdx = 0; pIdx < dstSheet.length && !placedTarget; pIdx++) {
+              const parent = dstSheet[pIdx];
+              if (!parent.worldHoles || parent.worldHoles.length === 0) continue;
+              for (let hIdx = 0; hIdx < parent.worldHoles.length && !placedTarget; hIdx++) {
+                const hw = parent.worldHoles[hIdx];
+                if (tg.width + partSpacing > hw.maxX - hw.minX || tg.height + partSpacing > hw.maxY - hw.minY) continue;
+                const tx = (hw.minX + hw.maxX - tg.width) * 0.5;
+                const ty = (hw.minY + hw.maxY - tg.height) * 0.5;
+                if (!fitsStrictlyInsideHole(hw, tx, ty, tg)) continue;
+                let hit = false;
+                for (let q = 0; q < dstSheet.length; q++) {
+                  if (q !== pIdx && polygonsCollide(dstSheet[q], tx, ty, tg.width, tg.height, tg)) { hit = true; break; }
+                }
+                if (!hit) placedTarget = { dstIdx, x: tx, y: ty, angle: ang, geom: tg, parentIdx: pIdx };
+              }
+            }
+            if (placedTarget) break;
+
+            // Scan open pockets on dstSheet
+            const sxMax = usableW - tg.width;
+            const syMax = usableH - tg.height;
+            const stepX = Math.max(24, sxMax / 10);
+            const stepY = Math.max(24, syMax / 8);
+            for (let gy = 0; gy <= syMax + 0.1 && !placedTarget; gy += stepY) {
+              for (let gx = 0; gx <= sxMax + 0.1 && !placedTarget; gx += stepX) {
+                const tx = Math.min(sxMax, gx);
+                const ty = Math.min(syMax, gy);
+                let hit = false;
+                for (let q = 0; q < dstSheet.length; q++) {
+                  if (polygonsCollide(dstSheet[q], tx, ty, tg.width, tg.height, tg)) { hit = true; break; }
+                }
+                if (hit) continue;
+                let fx = tx, fy = ty;
+                for (const st of [6.0, 2.0, 0.5]) {
+                  while (fx - st >= 0 && fy - st >= 0 && !dstSheet.some((d) => polygonsCollide(d, fx - st, fy - st, tg.width, tg.height, tg))) { fx -= st; fy -= st; }
+                  while (fx - st >= 0 && !dstSheet.some((d) => polygonsCollide(d, fx - st, fy, tg.width, tg.height, tg))) { fx -= st; }
+                  while (fy - st >= 0 && !dstSheet.some((d) => polygonsCollide(d, fx, fy - st, tg.width, tg.height, tg))) { fy -= st; }
+                }
+                placedTarget = { dstIdx, x: fx, y: fy, angle: ang, geom: tg, parentIdx: -1 };
+              }
+            }
+          }
+        }
+
+        if (placedTarget) {
+          const { dstIdx, x, y, angle, geom, parentIdx } = placedTarget;
+          const dstSheet = sheets[dstIdx];
+          const wp = geom.vertices.map((v) => ({ x: v.x + x, y: v.y + y }));
+          const rwp = geom.rawVertices.map((v) => ({ x: v.x + x, y: v.y + y }));
+          const wh = (geom.holes || []).map((bh) => ({
+            minX: bh.minX + x, maxX: bh.maxX + x, minY: bh.minY + y, maxY: bh.maxY + y,
+            poly: bh.poly.map((v) => ({ x: v.x + x, y: v.y + y })),
+          }));
+          dstSheet.push({
+            ...sItem, x, y, w: geom.width, h: geom.height, geom,
+            isAxisAlignedRect: geom.isAxisAlignedRect, fillRatio: geom.fillRatio || 1,
+            edgeBounds: geom.edgeBounds, rawEdgeBounds: geom.rawEdgeBounds,
+            worldPoly: wp, rawWorldPoly: rwp, worldHoles: wh, nestedInParentIdx: parentIdx,
+          });
+          const sheetOffsetX = dstIdx * (sheetWidth + sheetGapMm);
+          const pivotOffsetX = Number.isFinite(geom.originOffsetX) ? geom.originOffsetX : geom.width * 0.5;
+          const pivotOffsetY = Number.isFinite(geom.originOffsetY) ? geom.originOffsetY : geom.height * 0.5;
+          pr.sheetIndex = dstIdx;
+          pr.xMm = sheetOffsetX + sheetMargin + x + pivotOffsetX;
+          pr.yMm = sheetMargin + y + pivotOffsetY;
+          pr.widthMm = geom.rawWidth;
+          pr.heightMm = geom.rawHeight;
+          pr.rotationDeg = ((angle % 360) + 360) % 360;
+          movedIndices.add(sItemIdx);
+        }
+      }
+
+      if (movedIndices.size > 0) {
+        const oldToNewIdx = new Map();
+        const remaining = [];
+        for (let oi = 0; oi < srcSheet.length; oi++) {
+          if (movedIndices.has(oi)) continue;
+          oldToNewIdx.set(oi, remaining.length);
+          remaining.push(srcSheet[oi]);
+        }
+        if (remaining.length === 0) {
+          sheets.splice(srcIdx, 1);
+          // Re-index sheets above srcIdx if any
+          for (let r = srcIdx; r < sheets.length; r++) {
+            const newOffset = r * (sheetWidth + sheetGapMm);
+            for (const item of sheets[r]) {
+              const pr = placements[item.placementRecordIdx];
+              if (pr) {
+                const oldOffset = pr.sheetIndex * (sheetWidth + sheetGapMm);
+                pr.xMm += newOffset - oldOffset;
+                pr.sheetIndex = r;
+              }
+            }
+          }
+        } else {
+          for (let ri = 0; ri < remaining.length; ri++) {
+            if (remaining[ri].nestedInParentIdx >= 0) {
+              const mapped = oldToNewIdx.get(remaining[ri].nestedInParentIdx);
+              remaining[ri].nestedInParentIdx = typeof mapped === 'number' ? mapped : -1;
+            }
+          }
+          sheets[srcIdx] = remaining;
+        }
+      }
+    }
+    // Recompute sheet-0 maxUsedX/maxUsedY if any overflow items pulled onto sheet 0
+    if (sheets.length > 0) {
+      maxUsedX = 0; maxUsedY = 0;
+      for (const it of sheets[0]) {
+        if (sheetMargin + it.x + it.w > maxUsedX) maxUsedX = sheetMargin + it.x + it.w;
+        if (sheetMargin + it.y + it.h > maxUsedY) maxUsedY = sheetMargin + it.y + it.h;
+      }
     }
   }
 

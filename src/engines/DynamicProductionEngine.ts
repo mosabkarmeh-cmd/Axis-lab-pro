@@ -258,19 +258,32 @@ export class DynamicProductionEngine {
       if (y > maxY) maxY = y;
     };
 
+    const sanitizeLayer = (raw?: string): string => {
+      const cleaned = String(raw || 'CUT')
+        .toUpperCase()
+        .replace(/[^\x20-\x7E]/g, '')
+        .replace(/[^A-Z0-9_-]/g, '_')
+        .replace(/_+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 31);
+      return cleaned || 'CUT';
+    };
+    const usedLayers = new Set<string>(Object.keys(layerColorMap));
     const entityLines: string[] = [];
 
     const emitModelEntities = (node: MakerModel, offset: [number, number] = [0, 0], inheritedLayer = 'CUT') => {
       if (!node || typeof node !== 'object' || Object.keys(node).length === 0) return;
       const ox = offset[0] + (node.origin?.[0] || 0);
       const oy = offset[1] + (node.origin?.[1] || 0);
-      const activeLayer = (node.layer || inheritedLayer).toUpperCase();
+      const activeLayer = sanitizeLayer(node.layer || inheritedLayer);
+      usedLayers.add(activeLayer);
       const aciColor = layerColorMap[activeLayer] ?? colors.red;
 
       if (node.paths && Object.keys(node.paths).length > 0) {
         Object.values(node.paths).forEach((p) => {
           if (!p) return;
-          const pLayer = (p.layer || activeLayer).toUpperCase();
+          const pLayer = sanitizeLayer(p.layer || activeLayer);
+          usedLayers.add(pLayer);
           const pColor = layerColorMap[pLayer] ?? aciColor;
           if (p.type === 'line' && p.origin && p.end) {
             const x1 = ox + p.origin[0];
@@ -354,10 +367,10 @@ export class DynamicProductionEngine {
       '0', 'SECTION',
       '2', 'HEADER',
       '9', '$ACADVER', '1', 'AC1009',
-      '9', '$INSUNITS', '70', '4',
-      '9', '$MEASUREMENT', '70', '1',
       '9', '$EXTMIN', '10', minX.toFixed(4), '20', minY.toFixed(4), '30', '0.0',
       '9', '$EXTMAX', '10', maxX.toFixed(4), '20', maxY.toFixed(4), '30', '0.0',
+      '9', '$LIMMIN', '10', minX.toFixed(4), '20', minY.toFixed(4),
+      '9', '$LIMMAX', '10', maxX.toFixed(4), '20', maxY.toFixed(4),
       '0', 'ENDSEC',
       '0', 'SECTION',
       '2', 'TABLES',
@@ -374,11 +387,15 @@ export class DynamicProductionEngine {
       '0', 'ENDTAB',
       '0', 'TABLE',
       '2', 'LAYER',
-      '70', '5',
-      '0', 'LAYER', '2', '0', '70', '0', '62', '7', '6', 'CONTINUOUS',
+      '70', String(usedLayers.size + (usedLayers.has('0') ? 0 : 1)),
     ];
 
-    Object.entries(layerColorMap).forEach(([layerName, aciColor]) => {
+    if (!usedLayers.has('0')) {
+      headerAndTables.push('0', 'LAYER', '2', '0', '70', '0', '62', '7', '6', 'CONTINUOUS');
+    }
+
+    usedLayers.forEach((layerName) => {
+      const aciColor = layerColorMap[layerName] ?? colors.red;
       headerAndTables.push(
         '0', 'LAYER',
         '2', layerName,

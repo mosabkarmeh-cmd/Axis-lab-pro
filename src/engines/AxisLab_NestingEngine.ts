@@ -1,3 +1,6 @@
+import { MULTI_SHEET_GAP_MM } from './AxisLab_SheetConstants';
+export { MULTI_SHEET_GAP_MM };
+
 export interface NestableItem {
   id: string;
   name: string;
@@ -602,6 +605,9 @@ const SINGLE_UNIT_TOOL_KEYS = new Set([
   'CrownBadgeTopper',
   'WreathFloralTopper',
   'NumberAgeTopper',
+  'CrescentMoonTopper',
+  'HeartBalloonsTopper',
+  'GraduationCapTopper',
 ]);
 
 const MULTI_PART_BATCH_TOOL_KEYS = new Set([
@@ -626,7 +632,8 @@ export function isSingleUnitTopperItem<T extends NestableItem>(item: T): boolean
   return (
     SINGLE_UNIT_TOOL_KEYS.has(toolKey) ||
     anyItem.categoryKey === 'NamesAndToppers' ||
-    /item-(?:ClassicTopper|HoopTopper|DynamicNameTag|DoubleLineCakeTopper|CrownBadgeTopper|WreathFloralTopper|NumberAgeTopper)\b/i.test(idStr) ||
+    /Topper$/i.test(toolKey) ||
+    /item-(?:ClassicTopper|HoopTopper|DynamicNameTag|DoubleLineCakeTopper|CrownBadgeTopper|WreathFloralTopper|NumberAgeTopper|CrescentMoonTopper|HeartBalloonsTopper|GraduationCapTopper)\b/i.test(idStr) ||
     Boolean(item.svg && item.svg.includes('data-single-part="true"'))
   );
 }
@@ -1437,26 +1444,67 @@ function extractInteriorHoleRectsLocal(
     const t = parseTransformTranslate((attrStr.match(/\btransform\s*=\s*"([^"]*)"/i) || [])[1] || null);
     const tx = top.tx + t.tx;
     const ty = top.ty + t.ty;
+    const recordBox = (
+      target: Array<{ x1: number; y1: number; x2: number; y2: number }>,
+      x1Svg: number,
+      y1Svg: number,
+      x2Svg: number,
+      y2Svg: number
+    ) => {
+      if (!Number.isFinite(x1Svg) || !Number.isFinite(y1Svg) || !Number.isFinite(x2Svg) || !Number.isFinite(y2Svg)) return;
+      target.push({
+        x1: (Math.min(x1Svg, x2Svg) - vbX) * scaleX,
+        y1: (Math.min(y1Svg, y2Svg) - vbY) * scaleY,
+        x2: (Math.max(x1Svg, x2Svg) - vbX) * scaleX,
+        y2: (Math.max(y1Svg, y2Svg) - vbY) * scaleY,
+      });
+    };
+
+    const extractNumsBox = (raw: string): { x1: number; y1: number; x2: number; y2: number } | null => {
+      const nums = raw.match(/-?\d*\.?\d+(?:e[-+]?\d+)?/gi);
+      if (!nums || nums.length < 2) return null;
+      let mnX = Infinity, mnY = Infinity, mxX = -Infinity, mxY = -Infinity;
+      for (let k = 0; k + 1 < nums.length; k += 2) {
+        const px = parseFloat(nums[k]) + tx;
+        const py = parseFloat(nums[k + 1]) + ty;
+        if (px < mnX) mnX = px;
+        if (px > mxX) mxX = px;
+        if (py < mnY) mnY = py;
+        if (py > mxY) mxY = py;
+      }
+      return Number.isFinite(mnX) ? { x1: mnX, y1: mnY, x2: mxX, y2: mxY } : null;
+    };
+
     if (isNonCut) {
       if (tag === 'rect') {
         const x = (parseFloat((attrStr.match(/\bx="([^"]+)"/i) || [])[1] || '0') || 0) + tx;
         const y = (parseFloat((attrStr.match(/\by="([^"]+)"/i) || [])[1] || '0') || 0) + ty;
         const w = parseFloat((attrStr.match(/\bwidth="([^"]+)"/i) || [])[1] || '0') || 0;
         const h = parseFloat((attrStr.match(/\bheight="([^"]+)"/i) || [])[1] || '0') || 0;
-        if (w > 0 && h > 0) {
-          const x1 = (x - vbX) * scaleX;
-          const y1 = (y - vbY) * scaleY;
-          nonCutBoxes.push({ x1, y1, x2: x1 + w * scaleX, y2: y1 + h * scaleY });
-        }
+        if (w > 0 && h > 0) recordBox(nonCutBoxes, x, y, x + w, y + h);
       } else if (tag === 'circle') {
         const cx = (parseFloat((attrStr.match(/\bcx="([^"]+)"/i) || [])[1] || '0') || 0) + tx;
         const cy = (parseFloat((attrStr.match(/\bcy="([^"]+)"/i) || [])[1] || '0') || 0) + ty;
         const r = parseFloat((attrStr.match(/\br="([^"]+)"/i) || [])[1] || '0') || 0;
-        if (r > 0) {
-          const mCx = (cx - vbX) * scaleX;
-          const mCy = (cy - vbY) * scaleY;
-          nonCutBoxes.push({ x1: mCx - r * scaleX, y1: mCy - r * scaleY, x2: mCx + r * scaleX, y2: mCy + r * scaleY });
-        }
+        if (r > 0) recordBox(nonCutBoxes, cx - r, cy - r, cx + r, cy + r);
+      } else if (tag === 'ellipse') {
+        const cx = (parseFloat((attrStr.match(/\bcx="([^"]+)"/i) || [])[1] || '0') || 0) + tx;
+        const cy = (parseFloat((attrStr.match(/\bcy="([^"]+)"/i) || [])[1] || '0') || 0) + ty;
+        const rx = parseFloat((attrStr.match(/\brx="([^"]+)"/i) || [])[1] || '0') || 0;
+        const ry = parseFloat((attrStr.match(/\bry="([^"]+)"/i) || [])[1] || '0') || 0;
+        if (rx > 0 && ry > 0) recordBox(nonCutBoxes, cx - rx, cy - ry, cx + rx, cy + ry);
+      } else if (tag === 'line') {
+        const x1 = (parseFloat((attrStr.match(/\bx1="([^"]+)"/i) || [])[1] || '0') || 0) + tx;
+        const y1 = (parseFloat((attrStr.match(/\by1="([^"]+)"/i) || [])[1] || '0') || 0) + ty;
+        const x2 = (parseFloat((attrStr.match(/\bx2="([^"]+)"/i) || [])[1] || '0') || 0) + tx;
+        const y2 = (parseFloat((attrStr.match(/\by2="([^"]+)"/i) || [])[1] || '0') || 0) + ty;
+        recordBox(nonCutBoxes, x1, y1, x2, y2);
+      } else if (tag === 'polygon' || tag === 'polyline') {
+        const b = extractNumsBox((attrStr.match(/\bpoints="([^"]+)"/i) || [])[1] || '');
+        if (b) recordBox(nonCutBoxes, b.x1, b.y1, b.x2, b.y2);
+      } else if (tag === 'path') {
+        const b = extractNumsBox((attrStr.match(/\bd="([^"]+)"/i) || [])[1] || '');
+        if (b) recordBox(nonCutBoxes, b.x1, b.y1, b.x2, b.y2);
       } else if (tag === 'text') {
         const x = (parseFloat((attrStr.match(/\bx="([^"]+)"/i) || [])[1] || '0') || 0) + tx;
         const y = (parseFloat((attrStr.match(/\by="([^"]+)"/i) || [])[1] || '0') || 0) + ty;
@@ -1517,6 +1565,20 @@ function extractInteriorHoleRectsLocal(
           safeInsetY: rh * (1 - Math.SQRT1_2),
         });
       }
+    } else if (tag === 'polygon' || tag === 'polyline') {
+      // Treat cut polygons/polylines (e.g. stars, Arabic glyphs, inner frames) as obstructions against false hole nesting
+      const b = extractNumsBox((attrStr.match(/\bpoints="([^"]+)"/i) || [])[1] || '');
+      if (b) recordBox(nonCutBoxes, b.x1, b.y1, b.x2, b.y2);
+    } else if (tag === 'path') {
+      // Treat cut paths (Arabic outlines, decorative shapes, filigree) as obstructions unless strictly verified by NFP engine
+      const b = extractNumsBox((attrStr.match(/\bd="([^"]+)"/i) || [])[1] || '');
+      if (b) recordBox(nonCutBoxes, b.x1, b.y1, b.x2, b.y2);
+    } else if (tag === 'line') {
+      const x1 = (parseFloat((attrStr.match(/\bx1="([^"]+)"/i) || [])[1] || '0') || 0) + tx;
+      const y1 = (parseFloat((attrStr.match(/\by1="([^"]+)"/i) || [])[1] || '0') || 0) + ty;
+      const x2 = (parseFloat((attrStr.match(/\bx2="([^"]+)"/i) || [])[1] || '0') || 0) + tx;
+      const y2 = (parseFloat((attrStr.match(/\by2="([^"]+)"/i) || [])[1] || '0') || 0) + ty;
+      recordBox(nonCutBoxes, x1, y1, x2, y2);
     }
   }
 
@@ -1613,7 +1675,7 @@ export function runMaxRectsNesting<T extends NestableItem>(
   const allowRotation90 = config?.allowRotation90 ?? true;
   const prioritizeCompactness = Boolean(config?.prioritizeCompactness);
   const requestedStrategy: NestingStrategyId = config?.strategy || 'AUTO_TOURNAMENT';
-  const sheetGapMm = 60;
+  const sheetGapMm = MULTI_SHEET_GAP_MM;
 
   const usableW = Math.max(10, sheetWidth - sheetMargin * 2);
   const usableH = Math.max(10, sheetHeight - sheetMargin * 2);
@@ -1622,10 +1684,13 @@ export function runMaxRectsNesting<T extends NestableItem>(
   const baseEntries: NestablePartEntry<T>[] = items
     .map((item, idx) => {
       if (item.isSheetGuide || item.id === 'sheet-boundary-guide') return null;
-      const trueW = Math.max(4, Number(item.widthMm) || 100);
-      const trueH = Math.max(4, Number(item.heightMm) || 100);
+      const effScaleX = Math.max(0.05, Math.abs(Number(item.scaleX ?? item.scale ?? 1)) || 1);
+      const effScaleY = Math.max(0.05, Math.abs(Number(item.scaleY ?? item.scale ?? 1)) || 1);
+      const trueW = Math.max(4, (Number(item.widthMm) || 100) * effScaleX);
+      const trueH = Math.max(4, (Number(item.heightMm) || 100) * effScaleY);
       const isTopper = isSingleUnitTopperItem(item);
-      const isRotatedOdd = !isTopper && Math.abs(Math.round((item.rotation || 0) / 90) % 2) === 1;
+      const baseRotDeg = ((Math.round((Number(item.rotation) || 0) / 90) * 90) % 360 + 360) % 360;
+      const isRotatedOdd = Math.abs((baseRotDeg / 90) % 2) === 1;
       const effW = isRotatedOdd ? trueH : trueW;
       const effH = isRotatedOdd ? trueW : trueH;
       const maxSide = Math.max(effW, effH);
@@ -1647,10 +1712,11 @@ export function runMaxRectsNesting<T extends NestableItem>(
     })
     .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 
-  // Pre-extract guaranteed empty interior hole rectangles (frames, hoops, rings) once per run
+  // Pre-extract guaranteed empty interior hole rectangles (only for unrotated items to keep local hole coordinates exact)
   const interiorHolesByOriginalIndex = new Map<number, InteriorHoleLocalRect[]>();
   for (const entry of baseEntries) {
-    if (entry.trueW >= 36 && entry.trueH >= 36 && entry.item.svg) {
+    const baseRot = ((Math.round(Number(entry.item.rotation) || 0) % 360) + 360) % 360;
+    if (baseRot === 0 && entry.trueW >= 36 && entry.trueH >= 36 && entry.item.svg) {
       const hRects = extractInteriorHoleRectsLocal(entry.item.svg, entry.trueW, entry.trueH);
       if (hRects.length > 0) {
         interiorHolesByOriginalIndex.set(entry.originalIndex, hRects);
@@ -2105,6 +2171,8 @@ export function runMaxRectsNesting<T extends NestableItem>(
         const slotCenterXMm = sheetOffsetXMm + sheetMargin + placedX + bestW / 2;
         const slotCenterYMm = sheetMargin + placedY + bestH / 2;
 
+        const baseRotDeg = ((Math.round((Number(entry.item.rotation) || 0) / 90) * 90) % 360 + 360) % 360;
+        const resolvedRotDeg = bestRotated ? (baseRotDeg + 90) % 360 : baseRotDeg;
         placements.set(entry.originalIndex, {
           sheetIndex: chosenSheet.sheetIndex,
           slotCenterXMm,
@@ -2112,8 +2180,8 @@ export function runMaxRectsNesting<T extends NestableItem>(
           wMm: actualW,
           hMm: actualH,
           rotated: bestRotated,
-          rotationDegOverride: entry.isTopper && !allowTopperRotInHypothesis ? 0 : undefined,
-          isTopper: entry.isTopper && !allowTopperRotInHypothesis,
+          rotationDegOverride: resolvedRotDeg,
+          isTopper: entry.isTopper && !allowTopperRotInHypothesis && baseRotDeg === 0 && !bestRotated,
           placed: true,
           nestedInsideParentIndex: chosenFit.nestedInsideParentIndex,
         });
@@ -2164,19 +2232,20 @@ export function runMaxRectsNesting<T extends NestableItem>(
           }
         }
       } else {
-        const fallbackCenterX =
-          sheets.length * (sheetWidth + sheetGapMm) + 30 + entry.effW / 2;
-        const fallbackCenterY =
-          sheetMargin + (entry.originalIndex % 4) * (entry.effH + 10) + entry.effH / 2;
+        // Never pile oversized/unplaced items on top of each other — assign each its own non-overlapping overflow slot
+        const overflowSheetIdx = sheets.length + Math.max(0, Array.from(placements.values()).filter((p) => !p.placed).length);
+        const overflowCenterX =
+          overflowSheetIdx * (sheetWidth + sheetGapMm) + sheetMargin + entry.effW / 2;
+        const overflowCenterY = sheetMargin + entry.effH / 2;
         placements.set(entry.originalIndex, {
-          sheetIndex: sheets.length - 1,
-          slotCenterXMm: fallbackCenterX,
-          slotCenterYMm: fallbackCenterY,
+          sheetIndex: overflowSheetIdx,
+          slotCenterXMm: overflowCenterX,
+          slotCenterYMm: overflowCenterY,
           wMm: entry.effW,
           hMm: entry.effH,
           rotated: false,
-          rotationDegOverride: entry.isTopper ? 0 : undefined,
-          isTopper: entry.isTopper,
+          rotationDegOverride: undefined,
+          isTopper: false,
           placed: false,
         });
       }
@@ -2309,7 +2378,7 @@ export function runMaxRectsNesting<T extends NestableItem>(
               return rx >= baseMaxX - 1 || by >= baseMaxY - 1;
             })
             .sort((a, b) => a[1].wMm * a[1].hMm - b[1].wMm * b[1].hMm)
-            .slice(0, 6);
+            .slice(0, 12);
 
           for (const [oIdx, target] of outliers) {
             const curMax = computeSheetMaxXY();
@@ -2371,6 +2440,9 @@ export function runMaxRectsNesting<T extends NestableItem>(
               target.wMm = bestCand.w;
               target.hMm = bestCand.h;
               target.rotated = bestCand.rot;
+              if (bestCand.rot !== origRot && typeof target.rotationDegOverride === 'number') {
+                target.rotationDegOverride = (target.rotationDegOverride + 90) % 360;
+              }
               slideUpYOne(oIdx, target);
               slideLeftXOne(oIdx, target);
             } else {
@@ -2626,9 +2698,6 @@ export function runMaxRectsNesting<T extends NestableItem>(
       x: Math.round(centerX * 10) / 10,
       y: Math.round(centerY * 10) / 10,
       rotation: newRotation,
-      scale: 1,
-      scaleX: 1,
-      scaleY: 1,
     };
   });
 
@@ -2693,7 +2762,7 @@ export function performFastNesting<T extends NestableItem>(
   const padding = minSafetyGapMm * 0.5;
   const sheetMargin = Math.max(0.5, Number(config?.sheetMargin) || HARDCODED_PART_MARGIN_MM);
   const allowRotation90 = config?.allowRotation90 ?? true;
-  const sheetGapMm = 60;
+  const sheetGapMm = MULTI_SHEET_GAP_MM;
   const usableW = Math.max(10, sheetWidth - sheetMargin * 2);
   const usableH = Math.max(10, sheetHeight - sheetMargin * 2);
 
@@ -2710,8 +2779,10 @@ export function performFastNesting<T extends NestableItem>(
   const baseEntries = workingItems
     .map((item, idx) => {
       if (item.isSheetGuide || item.id === 'sheet-boundary-guide') return null;
-      const trueW = Math.max(4, Number(item.widthMm) || 100);
-      const trueH = Math.max(4, Number(item.heightMm) || 100);
+      const effScaleX = Math.max(0.05, Math.abs(Number(item.scaleX ?? item.scale ?? 1)) || 1);
+      const effScaleY = Math.max(0.05, Math.abs(Number(item.scaleY ?? item.scale ?? 1)) || 1);
+      const trueW = Math.max(4, (Number(item.widthMm) || 100) * effScaleX);
+      const trueH = Math.max(4, (Number(item.heightMm) || 100) * effScaleY);
       const baseRotation = Number(item.rotation) || 0;
       const isRotatedOdd = Math.abs(Math.round(baseRotation / 90) % 2) === 1;
       const w0 = isRotatedOdd ? trueH : trueW;
@@ -2974,9 +3045,6 @@ export function performFastNesting<T extends NestableItem>(
       x: Math.round(centerX * 10) / 10,
       y: Math.round(centerY * 10) / 10,
       rotation: p.rotation,
-      scale: 1,
-      scaleX: 1,
-      scaleY: 1,
     };
   });
 

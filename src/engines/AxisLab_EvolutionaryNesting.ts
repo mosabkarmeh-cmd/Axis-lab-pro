@@ -1701,8 +1701,10 @@ export function serializeItemsForWorker<T extends NestableItem>(
     const item = items[idx];
     if (item.isSheetGuide || item.id === 'sheet-boundary-guide') continue;
 
-    const width = Math.max(4, Number(item.widthMm) || 100);
-    const height = Math.max(4, Number(item.heightMm) || 100);
+    const effScaleX = Math.max(0.05, Math.abs(Number(item.scaleX ?? item.scale ?? 1)) || 1);
+    const effScaleY = Math.max(0.05, Math.abs(Number(item.scaleY ?? item.scale ?? 1)) || 1);
+    const width = Math.max(4, (Number(item.widthMm) || 100) * effScaleX);
+    const height = Math.max(4, (Number(item.heightMm) || 100) * effScaleY);
     const { polygon, signature, areaMm2, holes } = extractExactPolygonAndSignature(
       item.svg,
       width,
@@ -2591,7 +2593,7 @@ export class AxisLab_EvolutionaryNesting {
       }
 
       const sheetIdx = Math.max(0, p.sheetIndex || 0);
-      const sheetOffsetX = sheetIdx * (sheetWidth + 40);
+      const sheetOffsetX = sheetIdx * (sheetWidth + 60);
       const minCenterX = sheetOffsetX + sheetMargin - rotMinX;
       const maxCenterX = Math.max(minCenterX, sheetOffsetX + sheetWidth - sheetMargin - rotMaxX);
       const minCenterY = sheetMargin - rotMinY;
@@ -2606,9 +2608,6 @@ export class AxisLab_EvolutionaryNesting {
         x: Math.round(centerX * 10) / 10,
         y: Math.round(centerY * 10) / 10,
         rotation: rotDeg,
-        scale: 1,
-        scaleX: 1,
-        scaleY: 1,
       };
     });
 
@@ -2669,6 +2668,21 @@ export class AxisLab_EvolutionaryNesting {
           }
         }
         worldPolys.push({ pts, minX, minY, maxX, maxY, holes });
+        const pMeta = placementMap.get(i);
+        const sIdx = Math.max(0, pMeta?.sheetIndex || 0);
+        const shLeftPx = sheetLeftPx + sIdx * (sheetWidth + 60) * pxPerMm;
+        const shRightPx = shLeftPx + sheetWidth * pxPerMm;
+        const shTopPx = sheetTopPx;
+        const shBottomPx = sheetTopPx + sheetHeight * pxPerMm;
+        const tolPx = 1.0 * pxPerMm;
+        if (
+          minX < shLeftPx - tolPx ||
+          maxX > shRightPx + tolPx ||
+          minY < shTopPx - tolPx ||
+          maxY > shBottomPx + tolPx
+        ) {
+          detectedWorldOverlap = true;
+        }
       }
       const minAllowedPx = Math.max(0.2, partSpacing * 0.96) * pxPerMm;
       for (let i = 0; i < worldPolys.length && !detectedWorldOverlap; i++) {
