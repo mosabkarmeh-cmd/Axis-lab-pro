@@ -578,7 +578,7 @@ export function ensureCenterLineGuides(
       pos: 0,
       mm: 0,
       isCenterLine: true,
-      label: 'Center-Line V (0mm)',
+      label: 'Center-Line V',
     });
   }
 
@@ -589,7 +589,7 @@ export function ensureCenterLineGuides(
       pos: 0,
       mm: 0,
       isCenterLine: true,
-      label: 'Center-Line H (0mm)',
+      label: 'Center-Line H',
     });
   }
 
@@ -2310,7 +2310,27 @@ export default function App() {
       scaleX: 1,
       scaleY: 1,
     }));
-    const nextList = replaceSelected ? normalizedGenerated : [...canvasItems, ...normalizedGenerated];
+    const placementAcc: CanvasItem[] = replaceSelected ? [] : [...canvasItems];
+    const placedGenerated: CanvasItem[] = autoNestAfter
+      ? normalizedGenerated
+      : normalizedGenerated.map((it) => {
+          const pos = findNonOverlappingSpawnPosition(
+            placementAcc,
+            it,
+            nestingConfig.sheetWidth,
+            nestingConfig.sheetHeight,
+            nestingConfig.sheetMargin ?? 10,
+            nestingConfig.partSpacing ?? 10
+          );
+          const placed = { ...it, x: pos.x, y: pos.y };
+          placementAcc.push(placed);
+          return placed;
+        });
+    const nextList = autoNestAfter
+      ? replaceSelected
+        ? normalizedGenerated
+        : [...canvasItems, ...normalizedGenerated]
+      : placementAcc;
     if (autoNestAfter && nextList.length > 0) {
       const nested =
         Boolean(nestingConfig.fastPackHeuristic) || (fastNesting && !prioritizeCompactness)
@@ -2335,9 +2355,9 @@ export default function App() {
     } else {
       commitCanvasItems(nextList);
     }
-    if (normalizedGenerated.length > 0) {
-      setSelectedItemId(normalizedGenerated[0].id);
-      setSelectedItemIds(normalizedGenerated.map((i) => i.id));
+    if (placedGenerated.length > 0) {
+      setSelectedItemId(placedGenerated[0].id);
+      setSelectedItemIds(placedGenerated.map((i) => i.id));
     }
     setPan({ x: 0, y: 0 });
   };
