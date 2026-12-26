@@ -63,7 +63,7 @@ body,
   --text-muted: var(--axis-text-secondary);
   --danger: var(--axis-laser-cut);
 
-  font-family: 'IBM Plex Sans Arabic', 'Tajawal', sans-serif;
+  font-family: system-ui, 'Segoe UI', Tahoma, Arial, sans-serif;
   border-color: var(--axis-border-subtle);
 }
 

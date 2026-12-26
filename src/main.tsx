@@ -4,6 +4,7 @@ import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { OfflineIndicator } from './components/PWAControls.tsx';
 import { markSessionCleanShutdown } from './engines/AxisLab_BackupRecovery.ts';
+import '@fortawesome/fontawesome-free/css/all.min.css';
 import './index.css';
 
 declare global {
@@ -22,17 +23,24 @@ if (typeof window !== 'undefined') {
     return report;
   };
 
-  // Register Service Worker for full offline capability & silent auto-update
+  // Register Service Worker only in production for full offline capability;
+  // in dev, unregister any stale dev SW so outdated Vite hashes never cause a WSOD.
   try {
-    registerSW({
-      immediate: true,
-      onRegisteredSW() {
-        // Offline precache ready
-      },
-      onRegisterError(err) {
-        console.warn('[Axis Lab Pro] SW registration skipped:', err);
-      },
-    });
+    if (import.meta.env.PROD) {
+      registerSW({
+        immediate: true,
+        onRegisteredSW() {
+          // Offline precache ready
+        },
+        onRegisterError(err) {
+          console.warn('[Axis Lab Pro] SW registration skipped:', err);
+        },
+      });
+    } else if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistrations().then((regs) => {
+        for (const reg of regs) reg.unregister();
+      }).catch(() => {});
+    }
   } catch {
     // Safe fallback if SW API unavailable
   }
