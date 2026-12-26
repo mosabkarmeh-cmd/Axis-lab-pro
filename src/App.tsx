@@ -70,6 +70,16 @@ import {
   buildFileBatchFingerprint,
   createImportIdempotencyGuard,
 } from './engines/AxisLab_SmartPlacement';
+import {
+  clearWorkspaceSnapshot,
+  createHydrationGuard,
+  deserializeWorkspaceSnapshot,
+  loadSnapshotFromLocalStorage,
+  loadWorkspaceSnapshot,
+  saveSnapshotToLocalStorage,
+  saveWorkspaceSnapshot,
+  serializeWorkspaceSnapshot,
+} from './engines/AxisLab_Persistence';
 import { SelectionInfoPanel } from './components/SelectionInfoPanel';
 import {
   PreflightCanvasOverlay,
@@ -598,6 +608,10 @@ interface SavedWorkspaceState {
   selectedItemIds?: string[];
   zoom?: number;
   pan?: { x: number; y: number };
+  sheetsCount?: number;
+  activeSheetIndex?: number;
+  showSheetOverlay?: boolean;
+  nestingMetrics?: NestingMetrics | null;
 }
 
 function resolveToolFromRegistry(
@@ -820,20 +834,20 @@ function findNonOverlappingSpawnClusterOffset(
   }
 
   if (!preferOrigin) {
-    // Try immediate neighbors around the original cluster first (Right, Below, Left, Above, Diagonals)
+    // Try immediate neighbors around the original cluster first (Right, Above, Left, Below, Diagonals)
     const stepX = clusterW + gapPx;
     const stepY = clusterH + gapPx;
     const directCandidates: Array<[number, number]> = [
       [stepX, 0],
-      [0, stepY],
-      [-stepX, 0],
       [0, -stepY],
-      [stepX, stepY],
-      [-stepX, stepY],
+      [-stepX, 0],
+      [0, stepY],
       [stepX, -stepY],
       [-stepX, -stepY],
+      [stepX, stepY],
+      [-stepX, stepY],
       [stepX * 2, 0],
-      [0, stepY * 2],
+      [0, -stepY * 2],
     ];
     for (const [dx, dy] of directCandidates) {
       const rdx = Math.round(dx * 10) / 10;
@@ -846,19 +860,19 @@ function findNonOverlappingSpawnClusterOffset(
     return { dx: 0, dy: 0, placedInsideSheet: true, hasCollision: false };
   }
 
-  // Full sheet grid scan (top-left -> bottom-right) with adaptive stride
+  // Full sheet grid scan (bottom-left -> top-right) with adaptive stride
   const strideX = Math.max(12, Math.min(Math.max(18, clusterW * 0.5), 48 * scalePx));
   const strideY = Math.max(12, Math.min(Math.max(18, clusterH * 0.5), 48 * scalePx));
   const startLeft = minX;
   const endLeft = maxX - clusterW;
-  const startTop = minY;
-  const endTop = maxY - clusterH;
+  const startTop = maxY - clusterH;
+  const endTop = minY;
 
-  if (endLeft >= startLeft && endTop >= startTop) {
+  if (endLeft >= startLeft && startTop >= endTop) {
     let iterations = 0;
     const maxIterations = 2400;
-    for (let top = startTop; top <= endTop + 0.5 && iterations < maxIterations; top += strideY) {
-      const clampedTop = Math.min(top, endTop);
+    for (let top = startTop; top >= endTop - 0.5 && iterations < maxIterations; top -= strideY) {
+      const clampedTop = Math.max(top, endTop);
       for (let left = startLeft; left <= endLeft + 0.5 && iterations < maxIterations; left += strideX) {
         const clampedLeft = Math.min(left, endLeft);
         iterations += 1;
@@ -870,14 +884,14 @@ function findNonOverlappingSpawnClusterOffset(
       }
     }
 
-    // Second pass: snap tightly to right/bottom edges of existing parts
+    // Second pass: snap tightly to right/above edges of existing parts (bottom-aligned)
     for (let i = 0; i < existingBoxes.length; i++) {
       const ex = existingBoxes[i];
       const snapCandidates: Array<[number, number]> = [
-        [ex.right + gapPx - clusterLeft, ex.top - clusterTop],
-        [ex.left - clusterLeft, ex.bottom + gapPx - clusterTop],
-        [ex.left - gapPx - clusterW - clusterLeft, ex.top - clusterTop],
+        [ex.right + gapPx - clusterLeft, ex.bottom - clusterH - clusterTop],
         [ex.left - clusterLeft, ex.top - gapPx - clusterH - clusterTop],
+        [ex.left - gapPx - clusterW - clusterLeft, ex.bottom - clusterH - clusterTop],
+        [ex.left - clusterLeft, ex.bottom + gapPx - clusterTop],
       ];
       for (const [dx, dy] of snapCandidates) {
         const rdx = Math.round(dx * 10) / 10;
@@ -1000,9 +1014,20 @@ function hydrateSavedCanvasItem(rawItem: CanvasItem): CanvasItem {
       dxf: rawItem.dxf || '',
       widthMm: Number(rawItem.widthMm),
       heightMm: Number(rawItem.heightMm),
-      scale: 1,
-      scaleX: 1,
-      scaleY: 1,
+      rotation: Number.isFinite(Number(rawItem.rotation)) ? Number(rawItem.rotation) : 0,
+      scale: Number.isFinite(Number(rawItem.scale)) && Number(rawItem.scale) > 0 ? Number(rawItem.scale) : 1,
+      scaleX:
+        Number.isFinite(Number(rawItem.scaleX)) && Number(rawItem.scaleX) > 0
+          ? Number(rawItem.scaleX)
+          : Number.isFinite(Number(rawItem.scale)) && Number(rawItem.scale) > 0
+          ? Number(rawItem.scale)
+          : 1,
+      scaleY:
+        Number.isFinite(Number(rawItem.scaleY)) && Number(rawItem.scaleY) > 0
+          ? Number(rawItem.scaleY)
+          : Number.isFinite(Number(rawItem.scale)) && Number(rawItem.scale) > 0
+          ? Number(rawItem.scale)
+          : 1,
     };
   }
 
@@ -1019,12 +1044,22 @@ function hydrateSavedCanvasItem(rawItem: CanvasItem): CanvasItem {
         paramValues: effectiveParams,
         svg: out.svg,
         dxf: out.dxf,
-        widthMm: out.widthMm,
-        heightMm: out.heightMm,
-        rotation: 0,
-        scale: 1,
-        scaleX: 1,
-        scaleY: 1,
+        widthMm: Number(rawItem.widthMm) > 0 ? Number(rawItem.widthMm) : out.widthMm,
+        heightMm: Number(rawItem.heightMm) > 0 ? Number(rawItem.heightMm) : out.heightMm,
+        rotation: Number.isFinite(Number(rawItem.rotation)) ? Number(rawItem.rotation) : 0,
+        scale: Number.isFinite(Number(rawItem.scale)) && Number(rawItem.scale) > 0 ? Number(rawItem.scale) : 1,
+        scaleX:
+          Number.isFinite(Number(rawItem.scaleX)) && Number(rawItem.scaleX) > 0
+            ? Number(rawItem.scaleX)
+            : Number.isFinite(Number(rawItem.scale)) && Number(rawItem.scale) > 0
+            ? Number(rawItem.scale)
+            : 1,
+        scaleY:
+          Number.isFinite(Number(rawItem.scaleY)) && Number(rawItem.scaleY) > 0
+            ? Number(rawItem.scaleY)
+            : Number.isFinite(Number(rawItem.scale)) && Number(rawItem.scale) > 0
+            ? Number(rawItem.scale)
+            : 1,
       };
     }
     if (isDecomposedPart) {
@@ -1217,37 +1252,9 @@ function sanitizeAndDeduplicateCanvasItems(
 }
 
 function saveWorkspaceStateCompact(state: SavedWorkspaceState): void {
-  try {
-    const compactItems = (state.canvasItems || []).map((item) => {
-      const maxSvgLen = isDecomposedPartId(item.id) ? 120000 : 24000;
-      return {
-        ...item,
-        // Strip multi-megabyte DXF and oversized SVGs so localStorage never hits QuotaExceededError
-        svg: item.svg && item.svg.length < maxSvgLen ? item.svg : '',
-        dxf: '',
-      };
-    });
-    const compactPayload: SavedWorkspaceState & { updatedAt: number } = {
-      ...state,
-      canvasItems: compactItems,
-      updatedAt: Date.now(),
-    };
-    localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(compactPayload));
-  } catch {
-    try {
-      const ultraCompactItems = (state.canvasItems || []).map((item) => ({
-        ...item,
-        svg: '',
-        dxf: '',
-      }));
-      localStorage.setItem(
-        WORKSPACE_STORAGE_KEY,
-        JSON.stringify({ ...state, canvasItems: ultraCompactItems })
-      );
-    } catch {
-      // Ignore if storage is completely disabled
-    }
-  }
+  const snapshot = serializeWorkspaceSnapshot(state as any);
+  saveSnapshotToLocalStorage(snapshot);
+  void saveWorkspaceSnapshot(snapshot);
 }
 
 let cachedInitialWorkspaceState: SavedWorkspaceState | null | undefined = undefined;
@@ -1257,18 +1264,14 @@ function loadSavedWorkspaceState(): SavedWorkspaceState | null {
     return cachedInitialWorkspaceState;
   }
   try {
-    const raw = localStorage.getItem(WORKSPACE_STORAGE_KEY);
-    if (!raw) {
-      cachedInitialWorkspaceState = null;
-      return null;
-    }
-    const parsed = JSON.parse(raw) as SavedWorkspaceState;
-    if (parsed && typeof parsed === 'object') {
-      if (Array.isArray(parsed.canvasItems) && parsed.canvasItems.length > 0) {
+    const snap = loadSnapshotFromLocalStorage();
+    if (snap && typeof snap === 'object') {
+      const parsed = deserializeWorkspaceSnapshot(snap) as SavedWorkspaceState | null;
+      if (parsed && Array.isArray(parsed.canvasItems) && parsed.canvasItems.length > 0) {
         const hydrated = parsed.canvasItems.map(hydrateSavedCanvasItem);
         parsed.canvasItems = sanitizeAndDeduplicateCanvasItems(hydrated, parsed.selectedItemId);
       }
-      saveWorkspaceStateCompact(parsed);
+      // Never write back during read/boot hydration!
       cachedInitialWorkspaceState = parsed;
       return parsed;
     }
@@ -1330,6 +1333,7 @@ const CanvasSvgSurface = React.memo(
 export default function App() {
   const categoryKeys = Object.keys(CategoriesConfig);
   const initialSavedRef = useRef<SavedWorkspaceState | null>(loadSavedWorkspaceState());
+  const hydrationGuardRef = useRef(createHydrationGuard(true));
   const isFirstToolEffectRunRef = useRef<boolean>(true);
   const engineRafRef = useRef<number | null>(null);
 
@@ -1411,8 +1415,14 @@ export default function App() {
   });
   const [selectedNestingStrategy, setSelectedNestingStrategy] =
     useState<NestingStrategyId>('AUTO_TOURNAMENT');
-  const [showSheetOverlay, setShowSheetOverlay] = useState<boolean>(true);
-  const [nestingMetrics, setNestingMetrics] = useState<NestingMetrics | null>(null);
+  const [showSheetOverlay, setShowSheetOverlay] = useState<boolean>(() =>
+    initialSavedRef.current?.showSheetOverlay !== undefined
+      ? Boolean(initialSavedRef.current.showSheetOverlay)
+      : true
+  );
+  const [nestingMetrics, setNestingMetrics] = useState<NestingMetrics | null>(() =>
+    initialSavedRef.current?.nestingMetrics ?? null
+  );
   const [isNestingInProgress, setIsNestingInProgress] = useState<boolean>(false);
   const [nestingProgress, setNestingProgress] = useState<number>(0);
   const [nestingStageLabel, setNestingStageLabel] = useState<string>('');
@@ -1524,7 +1534,11 @@ export default function App() {
   const [dxfApplyKerfOffset, setDxfApplyKerfOffset] = useState<boolean>(false);
   const [lastDxfOptStats, setLastDxfOptStats] = useState<LaserPathOptimizationStats | null>(null);
   const [multiSheetPlan, setMultiSheetPlan] = useState<MultiSheetNestingPlan<CanvasItem> | null>(null);
-  const [activeSheetIndex, setActiveSheetIndex] = useState<number>(0);
+  const [activeSheetIndex, setActiveSheetIndex] = useState<number>(() =>
+    Number.isFinite(Number(initialSavedRef.current?.activeSheetIndex))
+      ? Math.max(0, Math.floor(Number(initialSavedRef.current?.activeSheetIndex)))
+      : 0
+  );
   const [smartSnapEnabled, setSmartSnapEnabled] = useState<boolean>(true);
   const [snapToGridEnabled, setSnapToGridEnabled] = useState<boolean>(true);
   const [snapGridStepMm, setSnapGridStepMm] = useState<number>(10);
@@ -1906,11 +1920,15 @@ export default function App() {
 
   const handleResetWorkspacePage = (e?: React.MouseEvent) => {
     if (e) e.preventDefault();
-    try {
-      localStorage.removeItem(WORKSPACE_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
+    if (liveParamDebounceRef.current !== null) {
+      window.clearTimeout(liveParamDebounceRef.current);
+      liveParamDebounceRef.current = null;
     }
+    if (engineRafRef.current !== null) {
+      window.cancelAnimationFrame(engineRafRef.current);
+      engineRafRef.current = null;
+    }
+    void clearWorkspaceSnapshot();
     cachedInitialWorkspaceState = null;
     if (typeof window !== 'undefined' && window.history?.replaceState) {
       window.history.replaceState(null, '', window.location.pathname || '/');
@@ -1919,29 +1937,6 @@ export default function App() {
     const defaultToolKey = Object.keys(CategoriesConfig[defaultCat].tools)[0];
     const defaultTool = CategoriesConfig[defaultCat].tools[defaultToolKey];
     const defaults = buildDefaultParamsForTool(defaultTool);
-    const output = executeAxisLabEngine(defaultToolKey, defaultTool.engine, defaults);
-    const freshId = `item-${defaultToolKey}-${Date.now()}`;
-    const freshItem: CanvasItem = {
-      id: freshId,
-      name: defaultTool.name,
-      categoryKey: defaultCat,
-      toolKey: defaultToolKey,
-      paramValues: { ...defaults },
-      svg: output.svg,
-      dxf: output.dxf,
-      x: 0,
-      y: 0,
-      rotation: 0,
-      scale: 1,
-      scaleX: 1,
-      scaleY: 1,
-      flipX: false,
-      flipY: false,
-      widthMm: output.widthMm,
-      heightMm: output.heightMm,
-      materialPresetId: activePreset?.id,
-      materialPresetName: activePreset?.name,
-    };
 
     setSelectedCategoryKey(defaultCat);
     setSelectedToolKey(defaultToolKey);
@@ -1949,10 +1944,13 @@ export default function App() {
     setZoom(1.0);
     setPan({ x: 0, y: 0 });
     setNestingMetrics(null);
+    setMultiSheetPlan(null);
+    setActiveSheetIndex(0);
     setManualNestBaseline(null);
-    commitCanvasItems([freshItem]);
-    setSelectedItemId(freshId);
-    setSelectedItemIds([freshId]);
+    commitCanvasItems([]);
+    setSelectedItemId(null);
+    setSelectedItemIds([]);
+    showWorkspaceToast('تم مسح اللوح وبدء مشروع جديد فارغ.', 'info');
   };
 
   // Clear any pending nesting progress timers on unmount
@@ -2394,6 +2392,12 @@ export default function App() {
     };
   }, [activeTab, codeBundle]);
 
+  const activeSheetsCountForPersist = Math.max(
+    1,
+    nestingMetrics?.sheetsUsedCount ||
+      multiSheetPlan?.sheets?.length ||
+      Math.max(1, activeSheetIndex + 1)
+  );
   const latestWorkspaceStateRef = useRef<SavedWorkspaceState>({
     selectedCategoryKey,
     selectedToolKey,
@@ -2403,6 +2407,10 @@ export default function App() {
     selectedItemIds,
     zoom,
     pan,
+    sheetsCount: activeSheetsCountForPersist,
+    activeSheetIndex,
+    showSheetOverlay,
+    nestingMetrics,
   });
   latestWorkspaceStateRef.current = {
     selectedCategoryKey,
@@ -2413,6 +2421,10 @@ export default function App() {
     selectedItemIds,
     zoom,
     pan,
+    sheetsCount: activeSheetsCountForPersist,
+    activeSheetIndex,
+    showSheetOverlay,
+    nestingMetrics,
   };
 
   const triggerWorkspaceAutoSave = (manual = false) => {
@@ -2513,6 +2525,7 @@ export default function App() {
       setActiveTab('workspace');
     };
     const handleBeforeUnload = () => {
+      if (!hydrationGuardRef.current.canAutoSave()) return;
       saveWorkspaceStateCompact(latestWorkspaceStateRef.current);
     };
     window.addEventListener('submit', handleGlobalSubmit, true);
@@ -2527,23 +2540,81 @@ export default function App() {
     };
   }, []);
 
-  // Persist workspace state to localStorage (quota-safe compact format, debounced & skipped during active drag frames)
+  // Strict Boot Hydration Guard: restore full lossless IndexedDB snapshot 1:1 before enabling auto-save or auto-update
   useEffect(() => {
+    let cancelled = false;
+    hydrationGuardRef.current.beginHydration();
+    void loadWorkspaceSnapshot()
+      .then((snap) => {
+        if (cancelled) return;
+        if (snap && Array.isArray(snap.canvasItems)) {
+          const restoredItems = snap.canvasItems.map((it) =>
+            hydrateSavedCanvasItem(it as unknown as CanvasItem)
+          );
+          const cleanItems = sanitizeAndDeduplicateCanvasItems(
+            restoredItems,
+            snap.selectedItemId
+          );
+          // Only overwrite if IDB has a lossless snapshot or current state hasn't been touched
+          if (cleanItems.length > 0 || canvasItemsRef.current.length === 0) {
+            canvasItemsRef.current = cleanItems;
+            setCanvasItems(cleanItems);
+            const validSel =
+              snap.selectedItemId && cleanItems.some((i) => i.id === snap.selectedItemId)
+                ? snap.selectedItemId
+                : cleanItems[0]?.id ?? null;
+            setSelectedItemId(validSel);
+            setSelectedItemIds(
+              Array.isArray(snap.selectedItemIds) && snap.selectedItemIds.length > 0
+                ? snap.selectedItemIds.filter((id) => cleanItems.some((i) => i.id === id))
+                : validSel
+                ? [validSel]
+                : []
+            );
+            if (snap.selectedCategoryKey && CategoriesConfig[snap.selectedCategoryKey]) {
+              setSelectedCategoryKey(snap.selectedCategoryKey);
+            }
+            if (snap.selectedToolKey) {
+              const res = resolveToolForKey(snap.selectedToolKey, snap.selectedCategoryKey);
+              setSelectedToolKey(res.toolKey);
+            }
+            if (snap.paramValues && typeof snap.paramValues === 'object') {
+              setParamValues(snap.paramValues);
+            }
+            if (Number.isFinite(snap.zoom) && snap.zoom > 0) setZoom(snap.zoom);
+            if (snap.pan && Number.isFinite(snap.pan.x) && Number.isFinite(snap.pan.y)) {
+              setPan({ x: snap.pan.x, y: snap.pan.y });
+            }
+            if (snap.nestingMetrics) {
+              setNestingMetrics(snap.nestingMetrics as unknown as NestingMetrics);
+            }
+            setShowSheetOverlay(snap.showSheetOverlay !== false);
+            setActiveSheetIndex(Math.max(0, snap.activeSheetIndex || 0));
+          }
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          hydrationGuardRef.current.finishHydration();
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Persist complete atomic workspace state (IndexedDB + compact localStorage mirror, 300ms debounce)
+  useEffect(() => {
+    if (!hydrationGuardRef.current.canAutoSave()) {
+      return;
+    }
     if (isDraggingCanvasItem || isRotatingCanvasItem || isResizingCanvasItem || isPanning) {
       return;
     }
     const timerId = window.setTimeout(() => {
-      saveWorkspaceStateCompact({
-        selectedCategoryKey,
-        selectedToolKey,
-        paramValues,
-        canvasItems,
-        selectedItemId,
-        selectedItemIds,
-        zoom,
-        pan,
-      });
-    }, 320);
+      if (!hydrationGuardRef.current.canAutoSave()) return;
+      saveWorkspaceStateCompact(latestWorkspaceStateRef.current);
+    }, 300);
     return () => window.clearTimeout(timerId);
   }, [
     selectedCategoryKey,
@@ -2554,13 +2625,22 @@ export default function App() {
     selectedItemIds,
     zoom,
     pan,
+    activeSheetIndex,
+    showSheetOverlay,
+    nestingMetrics,
     isDraggingCanvasItem,
     isRotatingCanvasItem,
     isResizingCanvasItem,
     isPanning,
   ]);
 
-  // Initialize first canvas item on initial mount ONLY when canvas is empty; sync inspector whenever selectedItemId changes
+  // Immediate flush right after Auto-Nest completes (no waiting for debounce)
+  useEffect(() => {
+    if (!hydrationGuardRef.current.canAutoSave() || !nestingMetrics) return;
+    saveWorkspaceStateCompact(latestWorkspaceStateRef.current);
+  }, [nestingMetrics]);
+
+  // Sync inspector ONLY when restoring existing items; NEVER auto-generate default shapes on an empty canvas
   useEffect(() => {
     if (canvasItems.length > 0) {
       const active = canvasItems.find((i) => i.id === selectedItemId) || canvasItems[0];
@@ -2576,36 +2656,8 @@ export default function App() {
       }
       return;
     }
-
-    const defaults = buildDefaultParamsForTool(currentTool);
-    setParamValues(defaults);
-
-    const output: EngineOutput = executeAxisLabEngine(selectedToolKey, currentTool.engine, defaults);
-    const newItemId = `item-${selectedToolKey}`;
-    const initialItem: CanvasItem = {
-      id: newItemId,
-      name: currentTool.name,
-      categoryKey: selectedCategoryKey,
-      toolKey: selectedToolKey,
-      paramValues: { ...defaults },
-      svg: output.svg,
-      dxf: output.dxf,
-      x: 0,
-      y: 0,
-      rotation: 0,
-      scale: 1,
-      scaleX: 1,
-      scaleY: 1,
-      flipX: false,
-      flipY: false,
-      widthMm: output.widthMm,
-      heightMm: output.heightMm,
-      materialPresetId: activePreset?.id,
-      materialPresetName: activePreset?.name,
-    };
-    setCanvasItems([initialItem]);
-    setSelectedItemId(newItemId);
-    setSelectedItemIds([newItemId]);
+    // Empty workspace stays clean & empty until the user explicitly adds or imports a piece
+    setParamValues(buildDefaultParamsForTool(currentTool));
   }, []);
 
   // Automatically sync Left Properties Panel & Right Sidebar tool highlight to the selected canvas item's own tool & parameters
@@ -4179,6 +4231,10 @@ export default function App() {
   };
 
   const runEngineWithValues = (vals: Record<string, any>, pushHistory = true, allowCreate = true) => {
+    if (hydrationGuardRef.current.isHydrating()) {
+      // Strictly ignore any live auto-update / auto-generation during boot hydration
+      return;
+    }
     const liveItems = canvasItemsRef.current;
     const liveSelectedId = selectedItemIdRef.current;
     const targetItem =
@@ -6240,17 +6296,17 @@ export default function App() {
           const scalePx = getCanvasPixelsPerMm(nestingConfig.sheetWidth, nestingConfig.sheetHeight);
           const rawXPx = (pt.x - rect.left - rect.width / 2 - pan.x) / zoom;
           const rawYPx = (pt.y - rect.top - rect.height / 2 - pan.y) / zoom;
-          const xMm = rawXPx / scalePx;
-          const yMm = rawYPx / scalePx;
-          const xFmt = `${xMm >= 0 ? '+' : ''}${xMm.toFixed(1)}`;
-          const yFmt = `${yMm >= 0 ? '+' : ''}${yMm.toFixed(1)}`;
+          const xMm = rawXPx / scalePx + nestingConfig.sheetWidth / 2;
+          const yMm = nestingConfig.sheetHeight / 2 - rawYPx / scalePx;
+          const xFmt = `${xMm.toFixed(1)}`;
+          const yFmt = `${yMm.toFixed(1)}`;
           if (statusCursorXRef.current) statusCursorXRef.current.textContent = xFmt;
           if (statusCursorYRef.current) statusCursorYRef.current.textContent = yFmt;
           if (cursorChipRef.current) cursorChipRef.current.style.opacity = '1';
           if (cursorChipXRef.current) cursorChipXRef.current.textContent = `X: ${xFmt} mm`;
           if (cursorChipYRef.current) cursorChipYRef.current.textContent = `Y: ${yFmt} mm`;
-          const screenX = rect.width / 2 + pan.x + rawXPx * zoom - 22;
-          const screenY = rect.height / 2 + pan.y + rawYPx * zoom - 22;
+          const screenX = rect.width / 2 + pan.x + rawXPx * zoom - 26;
+          const screenY = rect.height / 2 + pan.y + rawYPx * zoom - 26;
           if (cursorTickXRef.current) {
             cursorTickXRef.current.style.opacity = screenX >= 0 ? '1' : '0';
             cursorTickXRef.current.setAttribute('x1', String(screenX));
@@ -10263,6 +10319,8 @@ export default function App() {
                   const sheetScreenH = sheetHeightPx * zoom;
                   const sheetScreenX = centerScreenX - sheetScreenW / 2;
                   const sheetScreenY = centerScreenY - sheetScreenH / 2;
+                  const originScreenX = sheetScreenX;
+                  const originScreenY = sheetScreenY + sheetScreenH;
 
                   return (
                     <svg
@@ -10275,8 +10333,8 @@ export default function App() {
                             {showMinor && (
                               <pattern
                                 id="cad-grid-minor-lines"
-                                x={centerScreenX}
-                                y={centerScreenY}
+                                x={originScreenX}
+                                y={originScreenY}
                                 width={minorPx}
                                 height={minorPx}
                                 patternUnits="userSpaceOnUse"
@@ -10292,8 +10350,8 @@ export default function App() {
                             {showMedium && (
                               <pattern
                                 id="cad-grid-medium-lines"
-                                x={centerScreenX}
-                                y={centerScreenY}
+                                x={originScreenX}
+                                y={originScreenY}
                                 width={mediumPx}
                                 height={mediumPx}
                                 patternUnits="userSpaceOnUse"
@@ -10308,8 +10366,8 @@ export default function App() {
                             )}
                             <pattern
                               id="cad-grid-major-lines"
-                              x={centerScreenX}
-                              y={centerScreenY}
+                              x={originScreenX}
+                              y={originScreenY}
                               width={majorPx}
                               height={majorPx}
                               patternUnits="userSpaceOnUse"
@@ -10329,8 +10387,8 @@ export default function App() {
                             {showMinor && (
                               <pattern
                                 id="cad-grid-minor-dots"
-                                x={centerScreenX}
-                                y={centerScreenY}
+                                x={originScreenX}
+                                y={originScreenY}
                                 width={minorPx}
                                 height={minorPx}
                                 patternUnits="userSpaceOnUse"
@@ -10345,8 +10403,8 @@ export default function App() {
                             )}
                             <pattern
                               id="cad-grid-major-dots"
-                              x={centerScreenX}
-                              y={centerScreenY}
+                              x={originScreenX}
+                              y={originScreenY}
                               width={majorPx}
                               height={majorPx}
                               patternUnits="userSpaceOnUse"
@@ -10366,8 +10424,8 @@ export default function App() {
                             {showMinor && (
                               <pattern
                                 id="cad-grid-minor-cross"
-                                x={centerScreenX}
-                                y={centerScreenY}
+                                x={originScreenX}
+                                y={originScreenY}
                                 width={minorPx}
                                 height={minorPx}
                                 patternUnits="userSpaceOnUse"
@@ -10382,8 +10440,8 @@ export default function App() {
                             )}
                             <pattern
                               id="cad-grid-major-cross"
-                              x={centerScreenX}
-                              y={centerScreenY}
+                              x={originScreenX}
+                              y={originScreenY}
                               width={majorPx}
                               height={majorPx}
                               patternUnits="userSpaceOnUse"
@@ -10446,35 +10504,51 @@ export default function App() {
                         </>
                       )}
 
-                      {/* Calibrated Origin Axes (X=0, Y=0) */}
+                      {/* Calibrated Origin Axes (X=0, Y=0 at Bottom-Left Corner of Sheet) */}
                       {showAxes && (
                         <g>
                           <line
-                            x1={centerScreenX}
+                            x1={originScreenX}
                             y1={0}
-                            x2={centerScreenX}
+                            x2={originScreenX}
                             y2={viewportSize.height}
-                            stroke="rgba(224, 145, 98, 0.42)"
-                            strokeWidth="1.25"
+                            stroke="rgba(224, 145, 98, 0.55)"
+                            strokeWidth="1.35"
                             strokeDasharray="6 4"
                           />
                           <line
                             x1={0}
-                            y1={centerScreenY}
+                            y1={originScreenY}
                             x2={viewportSize.width}
-                            y2={centerScreenY}
-                            stroke="rgba(224, 145, 98, 0.42)"
-                            strokeWidth="1.25"
+                            y2={originScreenY}
+                            stroke="rgba(224, 145, 98, 0.55)"
+                            strokeWidth="1.35"
                             strokeDasharray="6 4"
                           />
                           <circle
-                            cx={centerScreenX}
-                            cy={centerScreenY}
-                            r="3.8"
-                            fill="#07090D"
-                            stroke="rgba(224, 145, 98, 0.9)"
-                            strokeWidth="1.4"
+                            cx={originScreenX}
+                            cy={originScreenY}
+                            r="4.5"
+                            fill="#0F1012"
+                            stroke="#C87D55"
+                            strokeWidth="1.8"
                           />
+                          <circle
+                            cx={originScreenX}
+                            cy={originScreenY}
+                            r="1.6"
+                            fill="#C87D55"
+                          />
+                          <text
+                            x={originScreenX + 8}
+                            y={originScreenY + 14}
+                            fill="#E59462"
+                            fontSize="10"
+                            fontFamily="monospace"
+                            fontWeight="bold"
+                          >
+                            (0,0)
+                          </text>
                         </g>
                       )}
                     </svg>
@@ -10516,15 +10590,17 @@ export default function App() {
                 const mediumStepMm = majorStepMm / 2;
                 const minorStepMm = majorStepMm / 10;
 
-                const minMmX = Math.floor((-centerScreenX / effectivePxPerMm) / minorStepMm) * minorStepMm;
-                const maxMmX = Math.ceil(((viewportSize.width - centerScreenX) / effectivePxPerMm) / minorStepMm) * minorStepMm;
-                const minMmY = Math.floor((-centerScreenY / effectivePxPerMm) / minorStepMm) * minorStepMm;
-                const maxMmY = Math.ceil(((viewportSize.height - centerScreenY) / effectivePxPerMm) / minorStepMm) * minorStepMm;
+                const originScreenX = centerScreenX - (sheetWidthPx * zoom) / 2;
+                const originScreenY = centerScreenY + (sheetHeightPx * zoom) / 2;
+                const minMmX = Math.floor(((rulerThickness - originScreenX) / effectivePxPerMm) / minorStepMm) * minorStepMm;
+                const maxMmX = Math.ceil(((viewportSize.width - originScreenX) / effectivePxPerMm) / minorStepMm) * minorStepMm;
+                const minMmY = Math.floor(((originScreenY - viewportSize.height) / effectivePxPerMm) / minorStepMm) * minorStepMm;
+                const maxMmY = Math.ceil(((originScreenY - rulerThickness) / effectivePxPerMm) / minorStepMm) * minorStepMm;
 
                 const hTicks: { mm: number; screenX: number; isMajor: boolean; isMedium: boolean }[] = [];
                 for (let mm = minMmX; mm <= maxMmX; mm += minorStepMm) {
                   const roundedMm = Math.round(mm * 10) / 10;
-                  const screenX = centerScreenX + roundedMm * effectivePxPerMm;
+                  const screenX = originScreenX + roundedMm * effectivePxPerMm;
                   if (screenX < rulerThickness || screenX > viewportSize.width) continue;
                   const isMajor = Math.abs(roundedMm % majorStepMm) < 0.01;
                   const isMedium = !isMajor && Math.abs(roundedMm % mediumStepMm) < 0.01;
@@ -10534,7 +10610,7 @@ export default function App() {
                 const vTicks: { mm: number; screenY: number; isMajor: boolean; isMedium: boolean }[] = [];
                 for (let mm = minMmY; mm <= maxMmY; mm += minorStepMm) {
                   const roundedMm = Math.round(mm * 10) / 10;
-                  const screenY = centerScreenY + roundedMm * effectivePxPerMm;
+                  const screenY = originScreenY - roundedMm * effectivePxPerMm;
                   if (screenY < rulerThickness || screenY > viewportSize.height) continue;
                   const isMajor = Math.abs(roundedMm % majorStepMm) < 0.01;
                   const isMedium = !isMajor && Math.abs(roundedMm % mediumStepMm) < 0.01;
@@ -10543,7 +10619,7 @@ export default function App() {
 
                 return (
                   <>
-                    {/* Top-Left Origin Corner Box (mm) */}
+                    {/* Top-Left Origin Corner Box (mm — Origin (0,0) = Bottom-Left Sheet Corner) */}
                     <button
                       type="button"
                       onClick={(e) => {
@@ -10554,7 +10630,7 @@ export default function App() {
                           handleAddCenteredGuides();
                         }
                       }}
-                      title="انقر لإضافة محاور إرشاد في المركز (0,0) | Shift+Click لمسح خطوط الإرشاد"
+                      title="نقطة الأصل (0,0) في الزاوية السفلى اليسار للوح | انقر لإضافة محاور المركز | Shift+Click لمسح الإرشادات"
                       style={{ width: `${rulerThickness}px`, height: `${rulerThickness}px` }}
                       className="absolute top-0 left-0 z-40 bg-[#0E1218] border-b border-r border-[#333D4F] flex items-center justify-center text-[9px] font-mono font-extrabold text-[#E59462] hover:bg-[#19202B] hover:text-[#F8FAFC] cursor-pointer"
                     >
@@ -10955,7 +11031,7 @@ export default function App() {
                           className="absolute top-3 px-1.5 py-0.5 rounded bg-[#0f172a]/95 border border-cyan-400/80 text-cyan-200 text-[10px] font-mono font-bold flex items-center gap-1.5 shadow-md whitespace-nowrap"
                         >
                           <span>
-                            X: {guide.mm > 0 ? `+${guide.mm}` : guide.mm}mm ({fromLeftEdgeMm}mm)
+                            X: {fromLeftEdgeMm}mm
                           </span>
                           <button
                             type="button"
@@ -10973,7 +11049,7 @@ export default function App() {
                     );
                   }
 
-                  const fromTopEdgeMm = Number((guide.mm + nestingConfig.sheetHeight / 2).toFixed(1));
+                  const fromBottomEdgeMm = Number((nestingConfig.sheetHeight / 2 - guide.mm).toFixed(1));
                   return (
                     <div
                       key={guide.id}
@@ -10999,7 +11075,7 @@ export default function App() {
                         className="absolute left-3 -translate-y-3.5 px-1.5 py-0.5 rounded bg-[#0f172a]/95 border border-cyan-400/80 text-cyan-200 text-[10px] font-mono font-bold flex items-center gap-1.5 shadow-md whitespace-nowrap"
                       >
                         <span>
-                          Y: {guide.mm > 0 ? `+${guide.mm}` : guide.mm}mm ({fromTopEdgeMm}mm)
+                          Y: {fromBottomEdgeMm}mm
                         </span>
                         <button
                           type="button"

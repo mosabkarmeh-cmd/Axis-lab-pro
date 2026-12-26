@@ -38,12 +38,17 @@ import {
   findFreePlacementPosition,
   createImportIdempotencyGuard,
 } from '../engines/AxisLab_SmartPlacement.ts';
+import {
+  serializeWorkspaceSnapshot,
+  deserializeWorkspaceSnapshot,
+  createHydrationGuard,
+} from '../engines/AxisLab_Persistence.ts';
 
 export type QaSeverity = 'critical' | 'medium' | 'info';
 
 export interface QaTestResult {
   id: string;
-  suite: 'DXF' | 'NESTING' | 'EDGE_CASES' | 'UI_THEME' | 'MEMORY' | 'PRICING' | 'TRACE' | 'PLACEMENT';
+  suite: 'DXF' | 'NESTING' | 'EDGE_CASES' | 'UI_THEME' | 'MEMORY' | 'PRICING' | 'TRACE' | 'PLACEMENT' | 'PERSISTENCE';
   name: string;
   status: 'PASS' | 'FAIL';
   severity: QaSeverity;
@@ -1057,39 +1062,40 @@ export async function runAxisQA(options?: {
     { sheetWidthMm: 1200, sheetHeightMm: 800, pxPerMm: pScale, marginMm: 10, gapMm: 10 }
   );
   const firstLeftMm = firstPos.centerXMm - 150;
-  const firstTopMm = firstPos.centerYMm - 100;
+  const firstBottomMm = firstPos.centerYMm + 100;
   const gapBetween1And2Mm = (secondPos.centerXMm - 100) - (firstPos.centerXMm + 150);
   const place01Ok =
     firstPos.sheetIndex === 0 &&
     Math.abs(firstLeftMm - -590) < 0.05 &&
-    Math.abs(firstTopMm - -390) < 0.05 &&
+    Math.abs(firstBottomMm - 390) < 0.05 &&
     secondPos.sheetIndex === 0 &&
+    Math.abs(secondPos.centerYMm + 75 - 390) < 0.05 &&
     Math.abs(gapBetween1And2Mm - 10) < 0.05;
   push({
     id: 'PLACE-01',
     suite: 'PLACEMENT',
-    name: 'Smart placement: empty sheet top-left (10mm margin), next piece right (+10mm gap), ignores excludeFromExport',
+    name: 'Smart placement: empty sheet bottom-left (10mm margin), next piece right (+10mm gap), ignores excludeFromExport',
     status: place01Ok ? 'PASS' : 'FAIL',
     severity: 'critical',
-    detail: `first=(${firstLeftMm.toFixed(1)}, ${firstTopMm.toFixed(1)}), gap12=${gapBetween1And2Mm.toFixed(1)}mm`,
+    detail: `first=(${firstLeftMm.toFixed(1)}, ${firstBottomMm.toFixed(1)}), gap12=${gapBetween1And2Mm.toFixed(1)}mm`,
     location: 'src/engines/AxisLab_SmartPlacement.ts',
   });
 
-  // PLACE-02: Row wrap below tallest item & auto advance to Sheet 2 when Sheet 1 fills
+  // PLACE-02: Row wrap above tallest item & auto advance to Sheet 2 bottom-left when Sheet 1 fills
   const wrapItems: any[] = [
-    { id: 'w1', x: (-600 + 10 + 300) * pScale, y: (-400 + 10 + 180) * pScale, widthMm: 600, heightMm: 360 },
-    { id: 'w2', x: (-600 + 10 + 600 + 10 + 250) * pScale, y: (-400 + 10 + 100) * pScale, widthMm: 500, heightMm: 200 },
+    { id: 'w1', x: (-600 + 10 + 300) * pScale, y: (400 - 10 - 180) * pScale, widthMm: 600, heightMm: 360 },
+    { id: 'w2', x: (-600 + 10 + 600 + 10 + 250) * pScale, y: (400 - 10 - 100) * pScale, widthMm: 500, heightMm: 200 },
   ];
   const wrapped = findFreePlacementPosition(
     wrapItems,
     { widthMm: 500, heightMm: 300 },
     { sheetWidthMm: 1200, sheetHeightMm: 800, pxPerMm: pScale, marginMm: 10, gapMm: 10 }
   );
-  const expectedRowTopMm = -400 + 10 + 360 + 10; // below tallest item (360mm)
+  const expectedRowBottomMm = 400 - 10 - 360 - 10; // above tallest item (360mm)
   const sheet1Full: any[] = [
     ...wrapItems,
     { id: 'w3', x: wrapped.x, y: wrapped.y, widthMm: 500, heightMm: 300 },
-    { id: 'w4', x: (-600 + 10 + 500 + 10 + 300) * pScale, y: (expectedRowTopMm + 150) * pScale, widthMm: 600, heightMm: 300 },
+    { id: 'w4', x: (-600 + 10 + 500 + 10 + 300) * pScale, y: (expectedRowBottomMm - 150) * pScale, widthMm: 600, heightMm: 300 },
   ];
   const sheet2Piece = findFreePlacementPosition(
     sheet1Full,
@@ -1098,16 +1104,17 @@ export async function runAxisQA(options?: {
   );
   const place02Ok =
     wrapped.sheetIndex === 0 &&
-    Math.abs((wrapped.centerYMm - 150) - expectedRowTopMm) < 0.1 &&
+    Math.abs((wrapped.centerYMm + 150) - expectedRowBottomMm) < 0.1 &&
     sheet2Piece.sheetIndex === 1 &&
-    sheet2Piece.centerXMm > 600 + MULTI_SHEET_GAP_MM - 1;
+    sheet2Piece.centerXMm > 600 + MULTI_SHEET_GAP_MM - 1 &&
+    Math.abs((sheet2Piece.centerYMm + 125) - 390) < 0.1;
   push({
     id: 'PLACE-02',
     suite: 'PLACEMENT',
-    name: 'Smart placement wraps below tallest item & auto-advances to Sheet 2 (+100mm gap)',
+    name: 'Smart placement wraps above tallest item & auto-advances to Sheet 2 bottom-left (+100mm gap)',
     status: place02Ok ? 'PASS' : 'FAIL',
     severity: 'critical',
-    detail: `wrappedTop=${(wrapped.centerYMm - 150).toFixed(1)}mm (exp ${expectedRowTopMm}), sheet2Idx=${sheet2Piece.sheetIndex}, sheet2Cx=${sheet2Piece.centerXMm.toFixed(1)}mm`,
+    detail: `wrappedBottom=${(wrapped.centerYMm + 150).toFixed(1)}mm (exp ${expectedRowBottomMm}), sheet2Idx=${sheet2Piece.sheetIndex}, sheet2Cx=${sheet2Piece.centerXMm.toFixed(1)}mm`,
     location: 'src/engines/AxisLab_SmartPlacement.ts',
   });
 
@@ -1136,6 +1143,162 @@ export async function runAxisQA(options?: {
     severity: 'medium',
     detail: `first=${firstAcq}, dupBusy=${dupWhileBusy}, dupCooldown=${dupInCooldown}, diff=${diffAllowed}, afterReset=${afterReset}, liveUpdateSafe=${liveAutoUpdateSafe}`,
     location: 'src/engines/AxisLab_SmartPlacement.ts / src/App.tsx',
+  });
+
+  // =========================================================================
+  // SUITE 8: WORKSPACE PERSISTENCE, HYDRATION GUARD & ZERO-DRIFT RELOAD
+  // =========================================================================
+  const persistSample = {
+    selectedCategoryKey: 'BoxesAndEnclosures',
+    selectedToolKey: 'FingerJointBox',
+    canvasItems: [
+      {
+        id: 'p-box-1',
+        name: 'QA Persisted Box',
+        categoryKey: 'BoxesAndEnclosures',
+        toolKey: 'FingerJointBox',
+        svg: boxKerf0.svg,
+        dxf: boxKerf0.dxf,
+        x: 142.75,
+        y: -88.5,
+        rotation: 90,
+        scale: 1,
+        scaleX: 1.25,
+        scaleY: 0.85,
+        flipX: true,
+        flipY: false,
+        locked: false,
+        widthMm: Math.max(10, bb0.w),
+        heightMm: Math.max(10, bb0.h),
+        sheetIndex: 1,
+        layerType: 'CUT',
+        isCut: true,
+        isEngrave: false,
+        pieceMeta: { jobRef: 'AX-42', note: 'persist test' },
+        selectable: true,
+        evented: true,
+        excludeFromExport: false,
+      },
+      {
+        id: 'sheet-guide-2',
+        name: 'Sheet Guide Frame',
+        categoryKey: 'Helper',
+        toolKey: 'Guide',
+        svg: '',
+        dxf: '',
+        x: 1300,
+        y: 0,
+        rotation: 0,
+        scale: 1,
+        widthMm: 1200,
+        heightMm: 800,
+        excludeFromExport: true,
+      },
+    ],
+    selectedItemId: 'p-box-1',
+    selectedItemIds: ['p-box-1'],
+    zoom: 1.37,
+    pan: { x: -44.2, y: 18.6 },
+    sheetsCount: 2,
+    activeSheetIndex: 1,
+    showSheetOverlay: true,
+    nestingMetrics: {
+      sheetsUsedCount: 2,
+      compactEfficiencyPercent: 88.4,
+      strategyName: 'AUTO_TOURNAMENT',
+    },
+  };
+  const serialized = serializeWorkspaceSnapshot(persistSample);
+  const roundTripped = deserializeWorkspaceSnapshot(JSON.parse(JSON.stringify(serialized)));
+  const rtItem = roundTripped?.canvasItems[0];
+  const persist01Ok =
+    Boolean(roundTripped) &&
+    roundTripped!.canvasItems.length === 1 && // guide excluded!
+    rtItem?.id === 'p-box-1' &&
+    rtItem?.x === 142.75 &&
+    rtItem?.y === -88.5 &&
+    rtItem?.rotation === 90 &&
+    rtItem?.scaleX === 1.25 &&
+    rtItem?.scaleY === 0.85 &&
+    rtItem?.flipX === true &&
+    rtItem?.sheetIndex === 1 &&
+    rtItem?.layerType === 'CUT' &&
+    rtItem?.isCut === true &&
+    rtItem?.pieceMeta?.jobRef === 'AX-42' &&
+    rtItem?.svg === boxKerf0.svg &&
+    rtItem?.dxf === boxKerf0.dxf &&
+    roundTripped!.sheetsCount === 2 &&
+    roundTripped!.activeSheetIndex === 1 &&
+    roundTripped!.zoom === 1.37 &&
+    roundTripped!.pan.x === -44.2 &&
+    roundTripped!.pan.y === 18.6 &&
+    (roundTripped!.nestingMetrics as any)?.compactEfficiencyPercent === 88.4;
+  push({
+    id: 'PERSIST-01',
+    suite: 'PERSISTENCE',
+    name: 'Atomic snapshot round-trip preserves 100% custom props, svg/dxf, multi-sheet, nestingMetrics & viewport; drops guide frames',
+    status: persist01Ok ? 'PASS' : 'FAIL',
+    severity: 'critical',
+    detail: `items=${roundTripped?.canvasItems.length ?? 0}, sheets=${roundTripped?.sheetsCount ?? 0}, eff=${(roundTripped?.nestingMetrics as any)?.compactEfficiencyPercent ?? 'n/a'}, pos=(${rtItem?.x},${rtItem?.y}), rot=${rtItem?.rotation}, scaleX=${rtItem?.scaleX}`,
+    location: 'src/engines/AxisLab_Persistence.ts',
+  });
+
+  // PERSIST-02: Boot Hydration Guard & zero forced auto-spawn on empty mount
+  const hGuard = createHydrationGuard(true);
+  const blockedSave = !hGuard.canAutoSave();
+  const blockedGen = !hGuard.canAutoGenerate();
+  hGuard.finishHydration();
+  const unlockedSave = hGuard.canAutoSave();
+  const unlockedGen = hGuard.canAutoGenerate();
+  const appNoEmptySpawn = appSource ? !/setCanvasItems\(\[initialItem\]\)/.test(appSource) : true;
+  const persist02Ok = blockedSave && blockedGen && unlockedSave && unlockedGen && appNoEmptySpawn;
+  push({
+    id: 'PERSIST-02',
+    suite: 'PERSISTENCE',
+    name: 'Boot Hydration Guard blocks auto-save/auto-gen during load & removes forced empty-boot default shape',
+    status: persist02Ok ? 'PASS' : 'FAIL',
+    severity: 'critical',
+    detail: `blockedDuringBoot=${blockedSave && blockedGen}, unlockedAfter=${unlockedSave && unlockedGen}, noEmptyAutoSpawn=${appNoEmptySpawn}`,
+    location: 'src/engines/AxisLab_Persistence.ts / src/App.tsx',
+  });
+
+  // PERSIST-03: Zero-drift DXF & Pricing equivalence before save vs after reload
+  const beforeItem = persistSample.canvasItems[0];
+  const dxfBefore = buildMultiLayerCanvasDXF(
+    [{ id: beforeItem.id, name: beforeItem.name, svg: beforeItem.svg, dxf: beforeItem.dxf, xMm: beforeItem.x, yMm: beforeItem.y, widthMm: beforeItem.widthMm, heightMm: beforeItem.heightMm, rotationDeg: beforeItem.rotation }],
+    { sheetWidthMm: 1200, sheetHeightMm: 800, includeSheetGuideBorder: false }
+  );
+  const dxfAfter = rtItem
+    ? buildMultiLayerCanvasDXF(
+        [{ id: rtItem.id, name: rtItem.name, svg: rtItem.svg, dxf: rtItem.dxf, xMm: rtItem.x, yMm: rtItem.y, widthMm: rtItem.widthMm, heightMm: rtItem.heightMm, rotationDeg: rtItem.rotation }],
+        { sheetWidthMm: 1200, sheetHeightMm: 800, includeSheetGuideBorder: false }
+      )
+    : { dxf: '' };
+  const prBefore = computeAxisPricingBreakdown(
+    extractPricingGeometry([{ id: beforeItem.id, widthMm: beforeItem.widthMm, heightMm: beforeItem.heightMm, scaleX: beforeItem.scaleX, scaleY: beforeItem.scaleY, cutLengthMm: 2400 }], 1200, 800, 2),
+    DEFAULT_PRICING_PRESETS[0],
+    DEFAULT_WORKSHOP_SETTINGS
+  );
+  const prAfter = rtItem
+    ? computeAxisPricingBreakdown(
+        extractPricingGeometry([{ id: rtItem.id, widthMm: rtItem.widthMm, heightMm: rtItem.heightMm, scaleX: rtItem.scaleX, scaleY: rtItem.scaleY, cutLengthMm: 2400 }], 1200, 800, roundTripped!.sheetsCount),
+        DEFAULT_PRICING_PRESETS[0],
+        DEFAULT_WORKSHOP_SETTINGS
+      )
+    : null;
+  const zeroDriftOk =
+    dxfBefore.dxf.length > 0 &&
+    dxfBefore.dxf === dxfAfter.dxf &&
+    Boolean(prAfter) &&
+    prBefore.finalQuote === prAfter!.finalQuote;
+  push({
+    id: 'PERSIST-03',
+    suite: 'PERSISTENCE',
+    name: 'Zero-drift DXF export & Pricing quote identical before refresh vs after reload',
+    status: zeroDriftOk ? 'PASS' : 'FAIL',
+    severity: 'medium',
+    detail: `dxfIdentical=${dxfBefore.dxf === dxfAfter.dxf}, quoteBefore=${prBefore.finalQuote.toFixed(2)}, quoteAfter=${prAfter?.finalQuote.toFixed(2) ?? 'n/a'}`,
+    location: 'src/engines/AxisLab_Persistence.ts',
   });
 
   const passCount = results.filter((r) => r.status === 'PASS').length;

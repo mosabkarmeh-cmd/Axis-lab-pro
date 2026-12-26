@@ -82,12 +82,12 @@ function boxesOverlap(a: BoxMm, b: BoxMm, pad = 0): boolean {
 /**
  * Finds a guaranteed non-overlapping free position for a new item:
  * 1. Ignores helper/frame items marked `excludeFromExport: true`.
- * 2. Empty sheet -> top-left corner of Sheet 1 with `marginMm` (10 mm).
- * 3. Existing items -> immediately to the right of the last/rightmost item on the
- *    current row with `gapMm` (10 mm).
+ * 2. Empty sheet -> bottom-left corner of Sheet 1 with `marginMm` (10 mm).
+ * 3. Existing items -> immediately to the right of the last item (bottom-aligned)
+ *    with `gapMm` (10 mm).
  * 4. If row width exceeds sheet (`1200 mm - marginMm`) -> wraps to the next row
- *    below the tallest item in the previous row with `gapMm` (10 mm).
- * 5. If current sheet is full -> advances to the top-left of Sheet 2+ separated
+ *    above the tallest item in the previous row with `gapMm` (10 mm).
+ * 5. If current sheet is full -> advances to the bottom-left of Sheet 2+ separated
  *    by `sheetGapMm` (100 mm).
  * 6. Never affects Auto-Nest or in-place Live Auto-Update positions.
  */
@@ -124,10 +124,10 @@ export function findFreePlacementPosition(
     });
   }
 
-  // Case 1: Empty canvas -> top-left corner of Sheet 1 with margin
+  // Case 1: Empty canvas -> bottom-left corner of Sheet 1 with margin
   if (occupied.length === 0) {
     const cx = -sheetW / 2 + margin + nw / 2;
-    const cy = -sheetH / 2 + margin + nh / 2;
+    const cy = sheetH / 2 - margin - nh / 2;
     return {
       x: cx * pxPerMm,
       y: cy * pxPerMm,
@@ -147,7 +147,7 @@ export function findFreePlacementPosition(
     return true;
   };
 
-  // Start checking from the sheet of the last real item (so newly added pieces flow naturally right -> next row -> next sheet)
+  // Start checking from the sheet of the last real item (so newly added pieces flow naturally right -> row above -> next sheet)
   const lastBox = occupied[occupied.length - 1];
   const minStartSheet = Math.max(0, lastBox.sheetIndex);
 
@@ -159,15 +159,15 @@ export function findFreePlacementPosition(
       const sheetCx = getSheetCenterXMm(sIdx, sheetW, sheetGap);
       const minX = sheetCx - sheetW / 2 + margin;
       const maxX = sheetCx + sheetW / 2 - margin;
-      const minY = -sheetH / 2 + margin;
-      const maxY = sheetH / 2 - margin;
+      const minY = -sheetH / 2 + margin; // top edge in internal world space
+      const maxY = sheetH / 2 - margin; // bottom edge (user Y = margin)
 
       const sheetBoxes = occupied.filter((b) => b.sheetIndex === sIdx);
 
-      // Empty sheet (e.g., fresh Sheet 2+) -> top-left corner
+      // Empty sheet (e.g., fresh Sheet 2+) -> bottom-left corner
       if (sheetBoxes.length === 0) {
         const cx = minX + nw / 2;
-        const cy = minY + nh / 2;
+        const cy = maxY - nh / 2;
         return {
           x: cx * pxPerMm,
           y: cy * pxPerMm,
@@ -179,15 +179,15 @@ export function findFreePlacementPosition(
         };
       }
 
-      // Fast path on pass 0: try immediately to the RIGHT of the last item on this sheet
+      // Fast path on pass 0: try immediately to the RIGHT of the last item (bottom-aligned)
       if (pass === 0 && sIdx === lastBox.sheetIndex) {
         const candRightX0 = lastBox.x1 + gap;
-        const candRightY0 = lastBox.y0;
+        const candRightY1 = lastBox.y1;
         const rightCand: BoxMm = {
           x0: candRightX0,
-          y0: candRightY0,
+          y0: candRightY1 - nh,
           x1: candRightX0 + nw,
-          y1: candRightY0 + nh,
+          y1: candRightY1,
           sheetIndex: sIdx,
         };
         if (
@@ -209,20 +209,24 @@ export function findFreePlacementPosition(
           };
         }
 
-        // Next row below the tallest piece in the same row band as lastBox
-        const rowTop = Math.min(...sheetBoxes.filter((b) => b.y1 > lastBox.y0 && b.y0 < lastBox.y1).map((b) => b.y0), lastBox.y0);
+        // Next row ABOVE the tallest piece in the same row band as lastBox
         const rowBottom = Math.max(
-          ...sheetBoxes.filter((b) => b.y1 > rowTop && b.y0 < lastBox.y1).map((b) => b.y1),
+          ...sheetBoxes.filter((b) => b.y1 > lastBox.y0 && b.y0 < lastBox.y1).map((b) => b.y1),
           lastBox.y1
         );
+        const rowTop = Math.min(
+          ...sheetBoxes.filter((b) => b.y0 < rowBottom && b.y1 > lastBox.y0).map((b) => b.y0),
+          lastBox.y0
+        );
+        const wrapY1 = rowTop - gap;
         const wrapCand: BoxMm = {
           x0: minX,
-          y0: rowBottom + gap,
+          y0: wrapY1 - nh,
           x1: minX + nw,
-          y1: rowBottom + gap + nh,
+          y1: wrapY1,
           sheetIndex: sIdx,
         };
-        if (wrapCand.x1 <= maxX + 0.01 && wrapCand.y1 <= maxY + 0.01 && isBoxFree(wrapCand)) {
+        if (wrapCand.x1 <= maxX + 0.01 && wrapCand.y0 >= minY - 0.01 && isBoxFree(wrapCand)) {
           const cx = (wrapCand.x0 + wrapCand.x1) / 2;
           const cy = (wrapCand.y0 + wrapCand.y1) / 2;
           return {
@@ -237,14 +241,14 @@ export function findFreePlacementPosition(
         }
       }
 
-      // Deterministic skyline scan across candidate Y rows and X edges on this sheet
-      const yCandidates = Array.from(
-        new Set([minY, ...sheetBoxes.map((b) => b.y1 + gap)])
+      // Deterministic skyline scan bottom-to-top (descending internal y1), left-to-right
+      const y1Candidates = Array.from(
+        new Set([maxY, ...sheetBoxes.map((b) => b.y0 - gap)])
       )
-        .filter((y) => y >= minY - 0.01 && y + nh <= maxY + 0.01)
-        .sort((a, b) => a - b);
+        .filter((y1) => y1 <= maxY + 0.01 && y1 - nh >= minY - 0.01)
+        .sort((a, b) => b - a);
 
-      for (const y0 of yCandidates) {
+      for (const y1 of y1Candidates) {
         const xCandidates = Array.from(
           new Set([minX, ...sheetBoxes.map((b) => b.x1 + gap)])
         )
@@ -252,7 +256,7 @@ export function findFreePlacementPosition(
           .sort((a, b) => a - b);
 
         for (const x0 of xCandidates) {
-          const cand: BoxMm = { x0, y0, x1: x0 + nw, y1: y0 + nh, sheetIndex: sIdx };
+          const cand: BoxMm = { x0, y0: y1 - nh, x1: x0 + nw, y1, sheetIndex: sIdx };
           if (isBoxFree(cand)) {
             const cx = (cand.x0 + cand.x1) / 2;
             const cy = (cand.y0 + cand.y1) / 2;
@@ -271,10 +275,10 @@ export function findFreePlacementPosition(
     }
   }
 
-  // Ultimate fallback: brand-new sheet beyond maxSheets (never overlaps!)
+  // Ultimate fallback: brand-new sheet beyond maxSheets, bottom-left corner (never overlaps!)
   const fallbackSheet = maxSheets;
   const cx = getSheetCenterXMm(fallbackSheet, sheetW, sheetGap) - sheetW / 2 + margin + nw / 2;
-  const cy = -sheetH / 2 + margin + nh / 2;
+  const cy = sheetH / 2 - margin - nh / 2;
   return {
     x: cx * pxPerMm,
     y: cy * pxPerMm,
