@@ -365,3 +365,218 @@
     radial-gradient(ellipse 65% 50% at 50% 45%, rgba(56, 189, 248, 0.035), transparent 72%),
     radial-gradient(circle at 80% 15%, rgba(217, 138, 84, 0.03), transparent 50%);
 }
+
+/* =====================================================================
+   High-Glare Workshop Floating CAD Tooltips & Snap Feedback Animations
+   Solid obsidian ink (#05070B) + pure white copy (#FFFFFF, >19:1 ratio)
+   ===================================================================== */
+@keyframes cad-tooltip-enter-top {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 7px, 0) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes cad-tooltip-enter-bottom {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -7px, 0) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes cad-tooltip-exit {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 3px, 0) scale(0.97);
+  }
+}
+
+@keyframes cad-snap-badge-in {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.cad-workshop-tooltip {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(360px, calc(100vw - 20px));
+  padding: 7px 11px;
+  border-radius: 9px;
+  background-color: #05070B;
+  color: #FFFFFF;
+  border: 1.5px solid #F8FAFC;
+  font-family: 'IBM Plex Sans Arabic', 'Tajawal', sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.38;
+  letter-spacing: 0.01em;
+  box-shadow:
+    0 14px 32px rgba(0, 0, 0, 0.88),
+    0 4px 10px rgba(0, 0, 0, 0.72),
+    0 0 0 1px rgba(0, 0, 0, 0.9) !important;
+  will-change: transform, opacity, left, top;
+  transform-origin: center bottom;
+}
+
+.cad-workshop-tooltip[data-placement='bottom'] {
+  transform-origin: center top;
+}
+
+.cad-workshop-tooltip-text {
+  color: #FFFFFF;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.65);
+}
+
+.cad-workshop-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background-color: #F5A46E;
+  color: #05070B;
+  border: 1px solid #FDE4D0;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cad-tooltip-accent-copper {
+  border-color: #F5A46E;
+}
+
+.cad-tooltip-accent-danger {
+  border-color: #FDA4AF;
+  background-color: #16070B;
+}
+
+.cad-tooltip-accent-danger .cad-workshop-kbd {
+  background-color: #FDA4AF;
+  border-color: #FFE4E6;
+  color: #090305;
+}
+
+.cad-tooltip-accent-sky {
+  border-color: #7DD3FC;
+}
+
+.cad-tooltip-accent-sky .cad-workshop-kbd {
+  background-color: #7DD3FC;
+  border-color: #E0F2FE;
+  color: #040B12;
+}
+
+.cad-workshop-tooltip-arrow {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  background-color: inherit;
+  transform: translateX(-50%) rotate(45deg);
+  pointer-events: none;
+}
+
+.cad-workshop-tooltip[data-placement='top'] .cad-workshop-tooltip-arrow {
+  bottom: -5.5px;
+  border-right: 1.5px solid #F8FAFC;
+  border-bottom: 1.5px solid #F8FAFC;
+}
+
+.cad-workshop-tooltip[data-placement='bottom'] .cad-workshop-tooltip-arrow {
+  top: -5.5px;
+  border-left: 1.5px solid #F8FAFC;
+  border-top: 1.5px solid #F8FAFC;
+}
+
+.cad-tooltip-accent-copper .cad-workshop-tooltip-arrow {
+  border-color: #F5A46E !important;
+}
+
+.cad-tooltip-accent-danger .cad-workshop-tooltip-arrow {
+  border-color: #FDA4AF !important;
+}
+
+.cad-tooltip-accent-sky .cad-workshop-tooltip-arrow {
+  border-color: #7DD3FC !important;
+}
+
+.cad-workshop-tooltip-enter-top {
+  animation: cad-tooltip-enter-top 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.cad-workshop-tooltip-enter-bottom {
+  animation: cad-tooltip-enter-bottom 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.cad-workshop-tooltip-glide {
+  opacity: 1;
+  transition:
+    left 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    top 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 140ms ease,
+    background-color 140ms ease;
+}
+
+.cad-workshop-tooltip-exit {
+  animation: cad-tooltip-exit 105ms ease-in both;
+}
+
+.cad-snap-badge-in {
+  animation: cad-snap-badge-in 150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.cad-dock-bar button {
+  transition:
+    background-color 130ms ease,
+    border-color 130ms ease,
+    color 130ms ease,
+    transform 110ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cad-dock-bar button:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.cad-dock-bar button:focus-visible {
+  outline: 2px solid #F8FAFC !important;
+  outline-offset: 2px !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cad-workshop-tooltip,
+  .cad-workshop-tooltip-glide,
+  .cad-workshop-tooltip-enter-top,
+  .cad-workshop-tooltip-enter-bottom,
+  .cad-workshop-tooltip-exit,
+  .cad-snap-badge-in {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+

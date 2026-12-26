@@ -2789,10 +2789,13 @@ export const BoxIsometric3DModal: React.FC<BoxIsometric3DModalProps> = ({
                 onClose();
                 onOpenAssemblyGuide();
               }}
-              title="فتح دليل التجميع التفاعلي خطوة بخطوة لتوضيح مواضع الغراء وترتيب تعشيق الأصابع"
-              className="cad-elevated-overlay px-3 py-2 rounded-xl bg-[#1D1813] hover:bg-[#2B221A] border border-[#DA8B5C]/55 hover:border-[#F3A87A] text-[#F3A87A] text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+              data-cad-tooltip="فتح دليل التجميع التفاعلي خطوة بخطوة لتوضيح مواضع الغراء وترتيب تعشيق الأصابع"
+              data-cad-tooltip-accent="copper"
+              data-cad-tooltip-pos="bottom"
+              aria-label="فتح دليل التجميع التفاعلي خطوة بخطوة"
+              className="cad-elevated-overlay px-3 py-2 rounded-xl bg-[#1D1813] hover:bg-[#2F251D] border border-[#F5A46E]/75 hover:border-[#FDE4D0] text-[#FDE4D0] text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
             >
-              <i className="fa-solid fa-list-check text-[#DA8B5C]"></i>
+              <i className="fa-solid fa-list-check text-[#F5A46E]"></i>
               <span>دليل التجميع</span>
             </button>
           )}
@@ -2800,18 +2803,25 @@ export const BoxIsometric3DModal: React.FC<BoxIsometric3DModalProps> = ({
           <button
             type="button"
             onClick={() => captureSnapshotRef.current?.()}
-            title="حفظ صورة PNG عالية الدقة للمشهد ثلاثي الأبعاد"
-            className="cad-elevated-overlay px-3 py-2 rounded-xl bg-[#131B2A] hover:bg-[#1B2840] border border-sky-400/45 hover:border-sky-300 text-sky-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+            data-cad-tooltip="حفظ صورة PNG عالية الدقة للمشهد ثلاثي الأبعاد"
+            data-cad-tooltip-accent="sky"
+            data-cad-tooltip-pos="bottom"
+            aria-label="حفظ صورة PNG عالية الدقة للمشهد ثلاثي الأبعاد"
+            className="cad-elevated-overlay px-3 py-2 rounded-xl bg-[#131B2A] hover:bg-[#1E2E4A] border border-sky-400/70 hover:border-sky-200 text-[#E0F2FE] text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
           >
-            <i className="fa-solid fa-camera text-sky-400"></i>
+            <i className="fa-solid fa-camera text-sky-300"></i>
             <span>لقطة PNG</span>
           </button>
 
           <button
             type="button"
             onClick={onClose}
-            title="إغلاق معاينة 3D (Esc)"
-            className="cad-elevated-overlay px-3 py-2 rounded-xl bg-[#131822] hover:bg-rose-950 border border-[#343F52] hover:border-rose-400 text-[#F1F5F9] hover:text-rose-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+            data-cad-tooltip="إغلاق معاينة 3D"
+            data-cad-shortcut="Esc"
+            data-cad-tooltip-accent="danger"
+            data-cad-tooltip-pos="bottom"
+            aria-label="إغلاق معاينة 3D (Esc)"
+            className="cad-elevated-overlay px-3 py-2 rounded-xl bg-[#131822] hover:bg-rose-950 border border-[#475569] hover:border-rose-400 text-[#FFFFFF] hover:text-rose-100 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             <i className="fa-solid fa-xmark"></i>
             <span>إغلاق</span>
@@ -2832,10 +2842,13 @@ export const BoxIsometric3DModal: React.FC<BoxIsometric3DModalProps> = ({
         <button
           type="button"
           onClick={() => setDockCollapsed((prev) => !prev)}
-          title="إخفاء أو إظهار شريط التحكم (H)"
-          className="cad-elevated-overlay pointer-events-auto mb-1.5 px-3 py-0.5 rounded-t-lg rounded-b-md bg-[#111620] hover:bg-[#1B2333] border border-[#343F52] text-[10px] font-bold text-[#CBD5E1] flex items-center gap-1.5 cursor-pointer"
+          data-cad-tooltip="إخفاء أو إظهار شريط التحكم"
+          data-cad-shortcut="H"
+          data-cad-tooltip-pos="top"
+          aria-label="إخفاء أو إظهار شريط التحكم (H)"
+          className="cad-elevated-overlay pointer-events-auto mb-1.5 px-3 py-0.5 rounded-t-lg rounded-b-md bg-[#05070B] hover:bg-[#1B2333] border border-[#64748B] text-[10px] font-bold text-[#F8FAFC] flex items-center gap-1.5 cursor-pointer"
         >
-          <i className={`fa-solid ${dockCollapsed ? 'fa-chevron-up' : 'fa-chevron-down'} text-[#F3A87A]`}></i>
+          <i className={`fa-solid ${dockCollapsed ? 'fa-chevron-up' : 'fa-chevron-down'} text-[#F5A46E]`}></i>
           <span>{dockCollapsed ? 'إظهار أدوات التحكم (H)' : 'إخفاء أدوات التحكم (H)'}</span>
         </button>
 
@@ -2899,11 +2912,15 @@ export const BoxIsometric3DModal: React.FC<BoxIsometric3DModalProps> = ({
                     setIsAnimatingUsage(false);
                     setLidOpenPercent((prev) => (prev > 15 ? 0 : 100));
                   }}
-                  title="فتح أو إغلاق الغطاء/الأدراج مباشرة (O)"
+                  data-cad-tooltip="فتح أو إغلاق الغطاء/الأدراج مباشرة"
+                  data-cad-shortcut="O"
+                  data-cad-tooltip-accent="sky"
+                  data-cad-tooltip-pos="top"
+                  aria-label="فتح أو إغلاق الغطاء/الأدراج مباشرة (O)"
                   className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border flex items-center gap-1 cursor-pointer transition-colors ${
                     lidOpenPercent > 15 || isAnimatingUsage
-                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                      : 'bg-[#172234] border-sky-400/55 text-sky-200 hover:bg-[#1E2E46]'
+                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
+                      : 'bg-[#172234] border-sky-400/70 text-[#E0F2FE] hover:bg-[#1E2E46]'
                   }`}
                 >
                   <i className={`fa-solid ${lidOpenPercent > 15 ? 'fa-box' : 'fa-box-open'} text-[9px]`}></i>
@@ -2926,11 +2943,13 @@ export const BoxIsometric3DModal: React.FC<BoxIsometric3DModalProps> = ({
                   onClick={() =>
                     setBoxDisplayMode((prev) => (prev === 'assembled' ? 'flat_sheet' : 'assembled'))
                   }
-                  title="التبديل بين الصندوق المُجمَّع ثلاثي الأبعاد وتفريد قطع الليزر المسطّح"
+                  data-cad-tooltip="التبديل بين الصندوق المُجمَّع ثلاثي الأبعاد وتفريد قطع الليزر المسطّح"
+                  data-cad-tooltip-pos="top"
+                  aria-label="التبديل بين الصندوق المُجمَّع ثلاثي الأبعاد وتفريد قطع الليزر المسطّح"
                   className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition-colors ${
                     boxDisplayMode === 'flat_sheet'
-                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                      : 'bg-[#0D1119] border-[#2B3548] text-sky-300 hover:border-sky-400/60'
+                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
+                      : 'bg-[#0D1119] border-[#3B4B64] text-sky-200 hover:border-sky-300'
                   }`}
                 >
                   {boxDisplayMode === 'assembled' ? 'عرض التفريد 3D' : 'عرض الصندوق مُجمّع'}
@@ -2942,11 +2961,13 @@ export const BoxIsometric3DModal: React.FC<BoxIsometric3DModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setPreviewScope((prev) => (prev === 'active' ? 'sheet' : 'active'))}
-                  title="معاينة القطعة الحالية أو كامل لوح العمل بجميع ملفاته"
+                  data-cad-tooltip="معاينة القطعة الحالية أو كامل لوح العمل بجميع ملفاته"
+                  data-cad-tooltip-pos="top"
+                  aria-label="معاينة القطعة الحالية أو كامل لوح العمل"
                   className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition-colors ${
                     previewScope === 'sheet'
-                      ? 'bg-amber-500/20 border-amber-400 text-amber-200'
-                      : 'bg-[#0D1119] border-[#2B3548] text-[#CBD5E1] hover:border-amber-400/60'
+                      ? 'bg-amber-500/20 border-amber-300 text-amber-100'
+                      : 'bg-[#0D1119] border-[#3B4B64] text-[#F1F5F9] hover:border-amber-300'
                   }`}
                 >
                   {previewScope === 'sheet' ? `كل اللوح (${allSheetItems.length})` : 'عرض كل اللوح'}
@@ -2958,11 +2979,13 @@ export const BoxIsometric3DModal: React.FC<BoxIsometric3DModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setStackLayersMode((prev) => !prev)}
-                  title="تكديس الأجزاء كطبقات ثلاثية الأبعاد فوق بعضها (مثالي للماندالا والطبقات المتعددة)"
+                  data-cad-tooltip="تكديس الأجزاء كطبقات ثلاثية الأبعاد فوق بعضها (مثالي للماندالا والطبقات المتعددة)"
+                  data-cad-tooltip-pos="top"
+                  aria-label="تكديس الأجزاء كطبقات ثلاثية الأبعاد فوق بعضها"
                   className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition-colors ${
                     stackLayersMode
-                      ? 'bg-violet-500/20 border-violet-400 text-violet-200'
-                      : 'bg-[#0D1119] border-[#2B3548] text-[#CBD5E1] hover:border-violet-400/60'
+                      ? 'bg-violet-500/25 border-violet-300 text-violet-100'
+                      : 'bg-[#0D1119] border-[#3B4B64] text-[#F1F5F9] hover:border-violet-300'
                   }`}
                 >
                   تكديس الطبقات
@@ -2994,11 +3017,14 @@ export const BoxIsometric3DModal: React.FC<BoxIsometric3DModalProps> = ({
               <button
                 type="button"
                 onClick={() => setIsOrthographicIso((prev) => !prev)}
-                title="التبديل بين الإسقاط الأيزومتري الهندسي (Orthographic) والمنظوري الواقعي (Perspective)"
+                data-cad-tooltip="التبديل بين الإسقاط الأيزومتري الهندسي (Orthographic) والمنظوري الواقعي (Perspective)"
+                data-cad-tooltip-accent="sky"
+                data-cad-tooltip-pos="top"
+                aria-label="التبديل بين الإسقاط الأيزومتري والمنظوري"
                 className={`px-2 py-1 rounded-md border text-[10px] font-mono font-bold cursor-pointer transition-colors ${
                   isOrthographicIso
-                    ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                    : 'bg-[#0D1119] border-[#2B3548] text-[#A3AEBF]'
+                    ? 'bg-sky-500/25 border-sky-300 text-[#FFFFFF]'
+                    : 'bg-[#0D1119] border-[#3B4B64] text-[#CBD5E1]'
                 }`}
               >
                 {isOrthographicIso ? 'Ortho' : 'Persp'}
@@ -3019,11 +3045,15 @@ export const BoxIsometric3DModal: React.FC<BoxIsometric3DModalProps> = ({
                       setLidOpenPercent(0);
                       setIsAnimatingAssembly((prev) => !prev);
                     }}
-                    title="تشغيل/إيقاف حركة التجميع والتفكيك التلقائي (Space)"
+                    data-cad-tooltip="تشغيل/إيقاف حركة التجميع والتفكيك التلقائي"
+                    data-cad-shortcut="Space"
+                    data-cad-tooltip-accent="sky"
+                    data-cad-tooltip-pos="top"
+                    aria-label="تشغيل أو إيقاف حركة التجميع والتفكيك التلقائي (Space)"
                     className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors ${
                       isAnimatingAssembly
-                        ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                        : 'bg-[#171E2C] hover:bg-[#212B3E] border-[#343F52] text-[#F1F5F9]'
+                        ? 'bg-sky-500/25 border-sky-300 text-[#FFFFFF]'
+                        : 'bg-[#171E2C] hover:bg-[#232F46] border-[#475569] text-[#FFFFFF]'
                     }`}
                   >
                     <i className={`fa-solid ${isAnimatingAssembly ? 'fa-pause' : 'fa-play'} text-[10px]`}></i>
@@ -3032,8 +3062,8 @@ export const BoxIsometric3DModal: React.FC<BoxIsometric3DModalProps> = ({
 
                   <div className="flex-1 flex flex-col gap-0.5">
                     <div className="flex items-center justify-between text-[10px]">
-                      <span className="text-[#CBD5E1] font-bold">التفكيك الهندسي (Exploded View)</span>
-                      <span className="font-mono text-[#F3A87A] font-bold">{explodePercent}%</span>
+                      <span className="text-[#F1F5F9] font-bold">التفكيك الهندسي (Exploded View)</span>
+                      <span className="font-mono text-[#F8B488] font-bold">{explodePercent}%</span>
                     </div>
                     <input
                       type="range"
@@ -3057,11 +3087,15 @@ export const BoxIsometric3DModal: React.FC<BoxIsometric3DModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowDimensions((prev) => !prev)}
-                    title="إظهار أو إخفاء خطوط الأبعاد الهندسية ثلاثية الأبعاد (D)"
+                    data-cad-tooltip="إظهار أو إخفاء خطوط الأبعاد الهندسية ثلاثية الأبعاد"
+                    data-cad-shortcut="D"
+                    data-cad-tooltip-accent="copper"
+                    data-cad-tooltip-pos="top"
+                    aria-label="إظهار أو إخفاء خطوط الأبعاد الهندسية ثلاثية الأبعاد (D)"
                     className={`px-2 py-1 rounded-lg text-[10px] font-bold border flex items-center gap-1 cursor-pointer transition-colors ${
                       showDimensions
-                        ? 'bg-[#DA8B5C]/20 border-[#DA8B5C] text-[#F3A87A]'
-                        : 'bg-[#0D1119] border-[#2B3548] text-[#A3AEBF] hover:text-white'
+                        ? 'bg-[#F5A46E]/25 border-[#F5A46E] text-[#FDE4D0]'
+                        : 'bg-[#0D1119] border-[#3B4B64] text-[#CBD5E1] hover:text-white'
                     }`}
                   >
                     <i className="fa-solid fa-ruler-horizontal text-[9px]"></i>
@@ -3071,11 +3105,15 @@ export const BoxIsometric3DModal: React.FC<BoxIsometric3DModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setXRayMode((prev) => !prev)}
-                    title="وضع الأشعة السينية الشفاف لفحص التعشيق والفواصل الداخلية (X)"
+                    data-cad-tooltip="وضع الأشعة السينية الشفاف لفحص التعشيق والفواصل الداخلية"
+                    data-cad-shortcut="X"
+                    data-cad-tooltip-accent="sky"
+                    data-cad-tooltip-pos="top"
+                    aria-label="وضع الأشعة السينية الشفاف لفحص التعشيق والفواصل الداخلية (X)"
                     className={`px-2 py-1 rounded-lg text-[10px] font-bold border flex items-center gap-1 cursor-pointer transition-colors ${
                       xRayMode
-                        ? 'bg-sky-500/25 border-sky-400 text-sky-200'
-                        : 'bg-[#0D1119] border-[#2B3548] text-[#A3AEBF] hover:text-white'
+                        ? 'bg-sky-500/25 border-sky-300 text-[#FFFFFF]'
+                        : 'bg-[#0D1119] border-[#3B4B64] text-[#CBD5E1] hover:text-white'
                     }`}
                   >
                     <i className="fa-solid fa-x-ray text-[9px]"></i>
@@ -3085,11 +3123,14 @@ export const BoxIsometric3DModal: React.FC<BoxIsometric3DModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setTurntableMode((prev) => !prev)}
-                    title="دوران استعراضي تلقائي 360° حول النموذج (T)"
+                    data-cad-tooltip="دوران استعراضي تلقائي 360° حول النموذج"
+                    data-cad-shortcut="T"
+                    data-cad-tooltip-pos="top"
+                    aria-label="دوران استعراضي تلقائي 360 درجة حول النموذج (T)"
                     className={`px-2 py-1 rounded-lg text-[10px] font-bold border flex items-center gap-1 cursor-pointer transition-colors ${
                       turntableMode
-                        ? 'bg-violet-500/20 border-violet-400 text-violet-200'
-                        : 'bg-[#0D1119] border-[#2B3548] text-[#A3AEBF] hover:text-white'
+                        ? 'bg-violet-500/25 border-violet-300 text-violet-100'
+                        : 'bg-[#0D1119] border-[#3B4B64] text-[#CBD5E1] hover:text-white'
                     }`}
                   >
                     <i className="fa-solid fa-rotate text-[9px]"></i>
@@ -3099,11 +3140,13 @@ export const BoxIsometric3DModal: React.FC<BoxIsometric3DModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowJointEdges((prev) => !prev)}
-                    title="إظهار أو إخفاء حواف القص والتعشيق"
+                    data-cad-tooltip="إظهار أو إخفاء حواف القص والتعشيق"
+                    data-cad-tooltip-pos="top"
+                    aria-label="إظهار أو إخفاء حواف القص والتعشيق"
                     className={`px-2 py-1 rounded-lg text-[10px] font-bold border cursor-pointer transition-colors ${
                       showJointEdges
-                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
-                        : 'bg-[#0D1119] border-[#2B3548] text-[#A3AEBF]'
+                        ? 'bg-emerald-500/20 border-emerald-300 text-emerald-100'
+                        : 'bg-[#0D1119] border-[#3B4B64] text-[#CBD5E1] hover:text-white'
                     }`}
                   >
                     حواف CAD
@@ -3112,7 +3155,7 @@ export const BoxIsometric3DModal: React.FC<BoxIsometric3DModalProps> = ({
               </div>
 
               {/* Row 2: 8 PBR Material Finish Swatches + 3 Studio Lighting Environments */}
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#222B3B] flex-wrap">
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#2B3548] flex-wrap">
                 <div className="flex items-center gap-1 flex-wrap">
                   {FINISH_OPTIONS.map((fin) => (
                     <button
@@ -3124,12 +3167,12 @@ export const BoxIsometric3DModal: React.FC<BoxIsometric3DModalProps> = ({
                       }}
                       className={`px-2 py-1 rounded-lg text-[10px] font-bold border flex items-center gap-1.5 cursor-pointer transition-colors ${
                         !xRayMode && finishId === fin.id
-                          ? 'bg-[#1C2536] border-[#DA8B5C] text-[#F8FAFC]'
-                          : 'bg-[#0D1119] border-[#2B3548] text-[#A3AEBF] hover:text-white'
+                          ? 'bg-[#1C2536] border-[#F5A46E] text-[#FFFFFF]'
+                          : 'bg-[#0D1119] border-[#3B4B64] text-[#CBD5E1] hover:text-white'
                       }`}
                     >
                       <span
-                        className="w-2.5 h-2.5 rounded-full border border-white/30 inline-block"
+                        className="w-2.5 h-2.5 rounded-full border border-white/40 inline-block"
                         style={{ backgroundColor: fin.swatch }}
                       />
                       <span>{fin.label}</span>
@@ -3138,17 +3181,19 @@ export const BoxIsometric3DModal: React.FC<BoxIsometric3DModalProps> = ({
                 </div>
 
                 {/* Studio Lighting Environment Selector */}
-                <div className="flex items-center gap-1 bg-[#0A0E16] border border-[#253044] rounded-lg p-0.5">
+                <div className="flex items-center gap-1 bg-[#05070B] border border-[#3B4B64] rounded-lg p-0.5">
                   {LIGHTING_OPTIONS.map((lit) => (
                     <button
                       key={lit.id}
                       type="button"
                       onClick={() => setLightingId(lit.id)}
-                      title={`إضاءة الاستوديو: ${lit.label}`}
+                      data-cad-tooltip={`إضاءة الاستوديو: ${lit.label}`}
+                      data-cad-tooltip-pos="top"
+                      aria-label={`إضاءة الاستوديو: ${lit.label}`}
                       className={`px-2 py-0.5 rounded-md text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
                         lightingId === lit.id
-                          ? 'bg-[#22304A] text-sky-200'
-                          : 'text-[#8B97AB] hover:text-white'
+                          ? 'bg-[#22304A] text-[#FFFFFF] border border-sky-400/50'
+                          : 'text-[#CBD5E1] hover:text-white border border-transparent'
                       }`}
                     >
                       <i className={`fa-solid ${lit.icon} text-[9px]`}></i>

@@ -53,6 +53,7 @@ import {
 import { ErrorBoundary, ModalLoadingFallback } from './components/ErrorBoundary';
 import { PWAInstallButton } from './components/PWAControls';
 import { CrashRecoveryBanner } from './components/BackupAndRecoveryControls';
+import { CadWorkshopTooltipLayer } from './components/CadWorkshopTooltipLayer';
 import {
   CrashRecoverySnapshot,
   clearCrashRecoverySnapshot,
@@ -251,7 +252,7 @@ interface SmartSnapGuide {
   id: string;
   axis: 'x' | 'y';
   pos: number;
-  kind: 'sheet-edge' | 'sheet-center' | 'item-center' | 'item-edge' | 'user-guide' | 'grid';
+  kind: 'sheet-origin' | 'sheet-edge' | 'sheet-center' | 'item-center' | 'item-edge' | 'user-guide' | 'grid';
   label: string;
 }
 
@@ -4934,6 +4935,7 @@ export default function App() {
     | 'align-top'
     | 'align-middle'
     | 'align-bottom'
+    | 'align-origin'
     | 'distribute-h'
     | 'distribute-v'
     | 'distribute-grid';
@@ -4985,21 +4987,33 @@ export default function App() {
       const targets = prev.filter((item) => targetIds.includes(item.id) && !item.locked);
       if (targets.length === 0) return prev;
 
-      // Single item on canvas: align relative to the Material Sheet bounds
+      // Single item: align relative to its active Material Sheet bounds (bottom-left (0,0) aware)
       if (targets.length === 1) {
         const single = targets[0];
         const box = getItemVisualBox(single);
+        const sheetGapPx = MULTI_SHEET_GAP_MM * scalePx;
+        const sheetWidthPxLocal = nestingConfig.sheetWidth * scalePx;
+        const sheetStridePx = sheetWidthPxLocal + sheetGapPx;
+        const sheetIdx = Math.max(0, Math.floor((single.x + sheetHalfW + sheetGapPx * 0.5) / Math.max(1, sheetStridePx)));
+        const sheetLeftPx = -sheetHalfW + sheetIdx * sheetStridePx;
+        const sheetRightPx = sheetLeftPx + sheetWidthPxLocal;
+        const sheetCenterXPx = sheetLeftPx + sheetHalfW;
         let nx = single.x;
         let ny = single.y;
-        if (mode === 'align-left') nx = -sheetHalfW + marginPx + box.halfW;
-        else if (mode === 'align-center' || mode === 'distribute-h' || mode === 'distribute-grid') nx = 0;
-        else if (mode === 'align-right') nx = sheetHalfW - marginPx - box.halfW;
-        if (mode === 'align-top') ny = -sheetHalfH + marginPx + box.halfH;
-        else if (mode === 'align-middle' || mode === 'distribute-v' || mode === 'distribute-grid') ny = 0;
-        else if (mode === 'align-bottom') ny = sheetHalfH - marginPx - box.halfH;
+        if (mode === 'align-origin') {
+          nx = sheetLeftPx + marginPx + box.halfW;
+          ny = sheetHalfH - marginPx - box.halfH;
+        } else {
+          if (mode === 'align-left') nx = sheetLeftPx + marginPx + box.halfW;
+          else if (mode === 'align-center' || mode === 'distribute-h' || mode === 'distribute-grid') nx = sheetCenterXPx;
+          else if (mode === 'align-right') nx = sheetRightPx - marginPx - box.halfW;
+          if (mode === 'align-top') ny = -sheetHalfH + marginPx + box.halfH;
+          else if (mode === 'align-middle' || mode === 'distribute-v' || mode === 'distribute-grid') ny = 0;
+          else if (mode === 'align-bottom') ny = sheetHalfH - marginPx - box.halfH;
+        }
 
         return prev.map((it) =>
-          it.id === single.id ? { ...it, x: Math.round(nx), y: Math.round(ny) } : it
+          it.id === single.id ? { ...it, x: Number(nx.toFixed(2)), y: Number(ny.toFixed(2)) } : it
         );
       }
 
@@ -5014,33 +5028,44 @@ export default function App() {
 
       const updatedPositions = new Map<string, { x: number; y: number }>();
 
-      if (mode === 'align-left') {
+      if (mode === 'align-origin') {
+        const sheetGapPx = MULTI_SHEET_GAP_MM * scalePx;
+        const sheetStridePx = nestingConfig.sheetWidth * scalePx + sheetGapPx;
+        const sheetIdx = Math.max(0, Math.floor((groupCenterX + sheetHalfW + sheetGapPx * 0.5) / Math.max(1, sheetStridePx)));
+        const originTargetX = -sheetHalfW + sheetIdx * sheetStridePx + marginPx;
+        const originTargetY = sheetHalfH - marginPx;
+        const dx = originTargetX - minLeft;
+        const dy = originTargetY - maxBottom;
+        targets.forEach((it) => {
+          updatedPositions.set(it.id, { x: Number((it.x + dx).toFixed(2)), y: Number((it.y + dy).toFixed(2)) });
+        });
+      } else if (mode === 'align-left') {
         targets.forEach((it) => {
           const b = boxes.get(it.id)!;
-          updatedPositions.set(it.id, { x: Math.round(minLeft + b.halfW), y: it.y });
+          updatedPositions.set(it.id, { x: Number((minLeft + b.halfW).toFixed(2)), y: it.y });
         });
       } else if (mode === 'align-center') {
         targets.forEach((it) => {
-          updatedPositions.set(it.id, { x: Math.round(groupCenterX), y: it.y });
+          updatedPositions.set(it.id, { x: Number(groupCenterX.toFixed(2)), y: it.y });
         });
       } else if (mode === 'align-right') {
         targets.forEach((it) => {
           const b = boxes.get(it.id)!;
-          updatedPositions.set(it.id, { x: Math.round(maxRight - b.halfW), y: it.y });
+          updatedPositions.set(it.id, { x: Number((maxRight - b.halfW).toFixed(2)), y: it.y });
         });
       } else if (mode === 'align-top') {
         targets.forEach((it) => {
           const b = boxes.get(it.id)!;
-          updatedPositions.set(it.id, { x: it.x, y: Math.round(minTop + b.halfH) });
+          updatedPositions.set(it.id, { x: it.x, y: Number((minTop + b.halfH).toFixed(2)) });
         });
       } else if (mode === 'align-middle') {
         targets.forEach((it) => {
-          updatedPositions.set(it.id, { x: it.x, y: Math.round(groupCenterY) });
+          updatedPositions.set(it.id, { x: it.x, y: Number(groupCenterY.toFixed(2)) });
         });
       } else if (mode === 'align-bottom') {
         targets.forEach((it) => {
           const b = boxes.get(it.id)!;
-          updatedPositions.set(it.id, { x: it.x, y: Math.round(maxBottom - b.halfH) });
+          updatedPositions.set(it.id, { x: it.x, y: Number((maxBottom - b.halfH).toFixed(2)) });
         });
       } else if (mode === 'distribute-h') {
         const sorted = [...targets].sort((a, b) => a.x - b.x || a.id.localeCompare(b.id));
@@ -5054,43 +5079,43 @@ export default function App() {
         sorted.forEach((it) => {
           const b = boxes.get(it.id)!;
           const cx = cursorLeft + b.halfW;
-          updatedPositions.set(it.id, { x: Math.round(cx), y: it.y });
+          updatedPositions.set(it.id, { x: Number(cx.toFixed(2)), y: it.y });
           cursorLeft += b.w + gap;
         });
       } else if (mode === 'distribute-v') {
-        const sorted = [...targets].sort((a, b) => a.y - b.y || a.id.localeCompare(b.id));
+        const sorted = [...targets].sort((a, b) => b.y - a.y || a.id.localeCompare(b.id));
         const totalHeights = sorted.reduce((acc, it) => acc + boxes.get(it.id)!.h, 0);
         const currentSpan = maxBottom - minTop;
         const minGap = Math.max(16, Math.round(nestingConfig.partSpacing * scalePx * 2));
         const effectiveSpan = Math.max(currentSpan, totalHeights + minGap * (sorted.length - 1));
         const gap = (effectiveSpan - totalHeights) / (sorted.length - 1);
-        let cursorTop = groupCenterY - effectiveSpan / 2;
+        let cursorBottom = groupCenterY + effectiveSpan / 2;
 
         sorted.forEach((it) => {
           const b = boxes.get(it.id)!;
-          const cy = cursorTop + b.halfH;
-          updatedPositions.set(it.id, { x: it.x, y: Math.round(cy) });
-          cursorTop += b.h + gap;
+          const cy = cursorBottom - b.halfH;
+          updatedPositions.set(it.id, { x: it.x, y: Number(cy.toFixed(2)) });
+          cursorBottom -= b.h + gap;
         });
       } else if (mode === 'distribute-grid') {
         const cols = Math.ceil(Math.sqrt(targets.length));
-        const rows = Math.ceil(targets.length / cols);
         const maxW = Math.max(...targets.map((it) => boxes.get(it.id)!.w));
         const maxH = Math.max(...targets.map((it) => boxes.get(it.id)!.h));
         const gap = Math.max(20, Math.round(nestingConfig.partSpacing * scalePx * 3));
         const cellW = maxW + gap;
         const cellH = maxH + gap;
-        const totalGridW = cols * cellW - gap;
-        const totalGridH = rows * cellH - gap;
-        const startX = -totalGridW / 2 + maxW / 2;
-        const startY = -totalGridH / 2 + maxH / 2;
+        const sheetGapPx = MULTI_SHEET_GAP_MM * scalePx;
+        const sheetStridePx = nestingConfig.sheetWidth * scalePx + sheetGapPx;
+        const sheetIdx = Math.max(0, Math.floor((groupCenterX + sheetHalfW + sheetGapPx * 0.5) / Math.max(1, sheetStridePx)));
+        const startX = -sheetHalfW + sheetIdx * sheetStridePx + marginPx + maxW / 2;
+        const startY = sheetHalfH - marginPx - maxH / 2;
 
         targets.forEach((it, idx) => {
           const col = idx % cols;
           const row = Math.floor(idx / cols);
           updatedPositions.set(it.id, {
-            x: Math.round(startX + col * cellW),
-            y: Math.round(startY + row * cellH),
+            x: Number((startX + col * cellW).toFixed(2)),
+            y: Number((startY - row * cellH).toFixed(2)),
           });
         });
       }
@@ -6163,20 +6188,25 @@ export default function App() {
     const rect = el.getBoundingClientRect();
     const rawXPx = (clientX - rect.left - rect.width / 2 - pan.x) / zoom;
     const rawYPx = (clientY - rect.top - rect.height / 2 - pan.y) / zoom;
-    let xMm = rawXPx / scalePx;
-    let yMm = rawYPx / scalePx;
+    const halfW = nestingConfig.sheetWidth / 2;
+    const halfH = nestingConfig.sheetHeight / 2;
+    // Snap strictly in bottom-left (0,0) machine coordinates so guides align on ANY sheet size!
+    let fromLeftMm = rawXPx / scalePx + halfW;
+    let fromBottomMm = halfH - rawYPx / scalePx;
     if (snapStepMm > 0) {
-      xMm = Math.round(xMm / snapStepMm) * snapStepMm;
-      yMm = Math.round(yMm / snapStepMm) * snapStepMm;
+      fromLeftMm = Math.round(fromLeftMm / snapStepMm) * snapStepMm;
+      fromBottomMm = Math.round(fromBottomMm / snapStepMm) * snapStepMm;
     } else {
-      xMm = Number(xMm.toFixed(1));
-      yMm = Number(yMm.toFixed(1));
+      fromLeftMm = Number(fromLeftMm.toFixed(1));
+      fromBottomMm = Number(fromBottomMm.toFixed(1));
     }
+    const xMm = Number((fromLeftMm - halfW).toFixed(1));
+    const yMm = Number((halfH - fromBottomMm).toFixed(1));
     return {
-      xPx: Math.round(xMm * scalePx),
-      yPx: Math.round(yMm * scalePx),
-      xMm: Number(xMm.toFixed(1)),
-      yMm: Number(yMm.toFixed(1)),
+      xPx: Number((xMm * scalePx).toFixed(2)),
+      yPx: Number((yMm * scalePx).toFixed(2)),
+      xMm,
+      yMm,
     };
   };
 
@@ -6553,11 +6583,15 @@ export default function App() {
 
           if (smartSnapEnabled && !pt.altKey && origBounds) {
             const scalePx = getCanvasPixelsPerMm(nestingConfig.sheetWidth, nestingConfig.sheetHeight);
-            const sheetHalfW = Math.round((nestingConfig.sheetWidth * scalePx) / 2);
-            const sheetHalfH = Math.round((nestingConfig.sheetHeight * scalePx) / 2);
-            const marginPx = Math.round(nestingConfig.sheetMargin * scalePx);
-            const spacingPx = Math.round(nestingConfig.partSpacing * scalePx);
-            const snapThreshold = Math.max(8, Math.round(11 / Math.sqrt(zoom)));
+            const sheetWidthPxLocal = nestingConfig.sheetWidth * scalePx;
+            const sheetHeightPxLocal = nestingConfig.sheetHeight * scalePx;
+            const sheetHalfW = sheetWidthPxLocal / 2;
+            const sheetHalfH = sheetHeightPxLocal / 2;
+            const sheetGapPx = MULTI_SHEET_GAP_MM * scalePx;
+            const sheetStridePx = sheetWidthPxLocal + sheetGapPx;
+            const marginPx = nestingConfig.sheetMargin * scalePx;
+            const spacingPx = nestingConfig.partSpacing * scalePx;
+            const snapThreshold = Math.max(7, Math.min(18, 11 / Math.sqrt(Math.max(0.25, zoom))));
 
             const {
               left: origLeft,
@@ -6574,101 +6608,155 @@ export default function App() {
             const candBottom = origBottom + rawDy;
             const candCenterY = origCenterY + rawDy;
 
+            // Detect active sheet so snapping works smoothly on Sheet 1, Sheet 2+, etc.
+            const activeSheetIdx = Math.max(0, Math.floor((candCenterX + sheetHalfW + sheetGapPx * 0.5) / Math.max(1, sheetStridePx)));
+            const sheetLeftPx = -sheetHalfW + activeSheetIdx * sheetStridePx;
+            const sheetRightPx = sheetLeftPx + sheetWidthPxLocal;
+            const sheetCenterXPx = sheetLeftPx + sheetHalfW;
+            const sheetTopPx = -sheetHalfH;
+            const sheetBottomPx = sheetHalfH;
+            const sheetTag = activeSheetIdx > 0 ? ` [لوح ${activeSheetIdx + 1}]` : '';
+            const toOriginXMm = (px: number) => Number(((px - sheetLeftPx) / scalePx).toFixed(1));
+            const toOriginYMm = (px: number) => Number(((sheetBottomPx - px) / scalePx).toFixed(1));
+
             interface SnapCandidate {
               delta: number;
               guidePos: number;
               kind: SmartSnapGuide['kind'];
               label: string;
+              priority: number;
+              score: number;
             }
 
             let bestX: SnapCandidate | null = null;
             let bestY: SnapCandidate | null = null;
-            const tryX = (delta: number, guidePos: number, kind: SmartSnapGuide['kind'], label: string) => {
-              const effThresh = kind === 'grid' ? Math.max(5, snapThreshold * 0.7) : snapThreshold;
-              if (Math.abs(delta) <= effThresh && (!bestX || Math.abs(delta) < Math.abs(bestX.delta))) {
-                bestX = { delta, guidePos, kind, label };
+            const considerSnap = (
+              current: SnapCandidate | null,
+              delta: number,
+              guidePos: number,
+              kind: SmartSnapGuide['kind'],
+              label: string,
+              priority: number,
+              thresholdScale = 1.0
+            ): SnapCandidate | null => {
+              const effThresh = snapThreshold * thresholdScale;
+              const absD = Math.abs(delta);
+              if (absD > effThresh) return current;
+              // Weighted score favors Origin/Edges > User Guides > Items > Center > Grid smoothly
+              const score = absD + (priority - 1) * Math.max(1.2, snapThreshold * 0.22);
+              if (!current || score < current.score - 0.01) {
+                return { delta, guidePos, kind, label, priority, score };
               }
+              return current;
             };
-            const tryY = (delta: number, guidePos: number, kind: SmartSnapGuide['kind'], label: string) => {
-              const effThresh = kind === 'grid' ? Math.max(5, snapThreshold * 0.7) : snapThreshold;
-              if (Math.abs(delta) <= effThresh && (!bestY || Math.abs(delta) < Math.abs(bestY.delta))) {
-                bestY = { delta, guidePos, kind, label };
-              }
+            const tryX = (
+              delta: number,
+              guidePos: number,
+              kind: SmartSnapGuide['kind'],
+              label: string,
+              priority = 3,
+              thresholdScale = 1.0
+            ) => {
+              bestX = considerSnap(bestX, delta, guidePos, kind, label, priority, thresholdScale);
+            };
+            const tryY = (
+              delta: number,
+              guidePos: number,
+              kind: SmartSnapGuide['kind'],
+              label: string,
+              priority = 3,
+              thresholdScale = 1.0
+            ) => {
+              bestY = considerSnap(bestY, delta, guidePos, kind, label, priority, thresholdScale);
             };
 
             if (snapToSheetEdgesEnabled) {
-              tryX(0 - candCenterX, 0, 'sheet-center', 'منتصف اللوح (Sheet Center X)');
-              tryX(-sheetHalfW - candLeft, -sheetHalfW, 'sheet-edge', 'حافة اللوح اليسرى (Sheet Left Edge)');
-              tryX(sheetHalfW - candRight, sheetHalfW, 'sheet-edge', 'حافة اللوح اليمنى (Sheet Right Edge)');
-              tryX(-sheetHalfW + marginPx - candLeft, -sheetHalfW + marginPx, 'sheet-edge', `هامش الأمان الأيسر (${nestingConfig.sheetMargin}mm)`);
-              tryX(sheetHalfW - marginPx - candRight, sheetHalfW - marginPx, 'sheet-edge', `هامش الأمان الأيمن (${nestingConfig.sheetMargin}mm)`);
+              // Priority 1: Bottom-Left Origin (X=0, Y=0) & Safe Margin Start (margin, margin)
+              tryX(sheetLeftPx - candLeft, sheetLeftPx, 'sheet-origin', `نقطة الأصل X: 0mm${sheetTag}`, 1, 1.25);
+              tryX(sheetLeftPx + marginPx - candLeft, sheetLeftPx + marginPx, 'sheet-origin', `هامش الأصل X: ${nestingConfig.sheetMargin}mm${sheetTag}`, 1, 1.15);
+              tryX(sheetRightPx - candRight, sheetRightPx, 'sheet-edge', `حافة اللوح اليمنى X: ${nestingConfig.sheetWidth}mm${sheetTag}`, 2, 1.05);
+              tryX(sheetRightPx - marginPx - candRight, sheetRightPx - marginPx, 'sheet-edge', `هامش أيمن X: ${nestingConfig.sheetWidth - nestingConfig.sheetMargin}mm${sheetTag}`, 2, 1.0);
+              tryX(sheetCenterXPx - candCenterX, sheetCenterXPx, 'sheet-center', `منتصف اللوح X: ${Number((nestingConfig.sheetWidth / 2).toFixed(1))}mm${sheetTag}`, 4, 1.0);
 
-              tryY(0 - candCenterY, 0, 'sheet-center', 'منتصف اللوح (Sheet Center Y)');
-              tryY(-sheetHalfH - candTop, -sheetHalfH, 'sheet-edge', 'حافة اللوح العلوية (Sheet Top Edge)');
-              tryY(sheetHalfH - candBottom, sheetHalfH, 'sheet-edge', 'حافة اللوح السفلية (Sheet Bottom Edge)');
-              tryY(-sheetHalfH + marginPx - candTop, -sheetHalfH + marginPx, 'sheet-edge', `هامش الأمان العلوي (${nestingConfig.sheetMargin}mm)`);
-              tryY(sheetHalfH - marginPx - candBottom, sheetHalfH - marginPx, 'sheet-edge', `هامش الأمان السفلي (${nestingConfig.sheetMargin}mm)`);
+              tryY(sheetBottomPx - candBottom, sheetBottomPx, 'sheet-origin', `نقطة الأصل Y: 0mm${sheetTag}`, 1, 1.25);
+              tryY(sheetBottomPx - marginPx - candBottom, sheetBottomPx - marginPx, 'sheet-origin', `هامش الأصل Y: ${nestingConfig.sheetMargin}mm${sheetTag}`, 1, 1.15);
+              tryY(sheetTopPx - candTop, sheetTopPx, 'sheet-edge', `حافة اللوح العلوية Y: ${nestingConfig.sheetHeight}mm${sheetTag}`, 2, 1.05);
+              tryY(sheetTopPx + marginPx - candTop, sheetTopPx + marginPx, 'sheet-edge', `هامش علوي Y: ${nestingConfig.sheetHeight - nestingConfig.sheetMargin}mm${sheetTag}`, 2, 1.0);
+              tryY(0 - candCenterY, 0, 'sheet-center', `منتصف اللوح Y: ${Number((nestingConfig.sheetHeight / 2).toFixed(1))}mm${sheetTag}`, 4, 1.0);
             }
 
             if (snapToItemCentersEnabled) {
               for (let i = 0; i < stationaryBoxes.length; i++) {
                 const ob = stationaryBoxes[i];
-                tryX(ob.x - candCenterX, ob.x, 'item-center', `مركز قطعة (${ob.name})`);
-                tryX(ob.left - candLeft, ob.left, 'item-edge', 'محاذاة الحافة اليسرى');
-                tryX(ob.right - candRight, ob.right, 'item-edge', 'محاذاة الحافة اليمنى');
-                tryX(ob.right + spacingPx - candLeft, ob.right + spacingPx, 'item-edge', `تباعد قص (${nestingConfig.partSpacing}mm)`);
-                tryX(ob.left - spacingPx - candRight, ob.left - spacingPx, 'item-edge', `تباعد قص (${nestingConfig.partSpacing}mm)`);
+                tryX(ob.left - candLeft, ob.left, 'item-edge', `محاذاة يسرى X: ${toOriginXMm(ob.left)}mm`, 3);
+                tryX(ob.right - candRight, ob.right, 'item-edge', `محاذاة يمنى X: ${toOriginXMm(ob.right)}mm`, 3);
+                tryX(ob.right + spacingPx - candLeft, ob.right + spacingPx, 'item-edge', `تباعد قص (${nestingConfig.partSpacing}mm)`, 3);
+                tryX(ob.left - spacingPx - candRight, ob.left - spacingPx, 'item-edge', `تباعد قص (${nestingConfig.partSpacing}mm)`, 3);
+                tryX(ob.x - candCenterX, ob.x, 'item-center', `مركز قطعة (${ob.name})`, 3.4);
 
-                tryY(ob.y - candCenterY, ob.y, 'item-center', `مركز قطعة (${ob.name})`);
-                tryY(ob.top - candTop, ob.top, 'item-edge', 'محاذاة الحافة العلوية');
-                tryY(ob.bottom - candBottom, ob.bottom, 'item-edge', 'محاذاة الحافة السفلية');
-                tryY(ob.bottom + spacingPx - candTop, ob.bottom + spacingPx, 'item-edge', `تباعد قص (${nestingConfig.partSpacing}mm)`);
-                tryY(ob.top - spacingPx - candBottom, ob.top - spacingPx, 'item-edge', `تباعد قص (${nestingConfig.partSpacing}mm)`);
+                tryY(ob.bottom - candBottom, ob.bottom, 'item-edge', `محاذاة سفلية Y: ${toOriginYMm(ob.bottom)}mm`, 3);
+                tryY(ob.top - candTop, ob.top, 'item-edge', `محاذاة علوية Y: ${toOriginYMm(ob.top)}mm`, 3);
+                tryY(ob.top - spacingPx - candBottom, ob.top - spacingPx, 'item-edge', `تباعد قص (${nestingConfig.partSpacing}mm)`, 3);
+                tryY(ob.bottom + spacingPx - candTop, ob.bottom + spacingPx, 'item-edge', `تباعد قص (${nestingConfig.partSpacing}mm)`, 3);
+                tryY(ob.y - candCenterY, ob.y, 'item-center', `مركز قطعة (${ob.name})`, 3.4);
               }
             }
 
             if (showAxes) {
               for (let i = 0; i < userGuides.length; i++) {
                 const ug = userGuides[i];
-                const gLbl = ug.mm > 0 ? `+${ug.mm}` : `${ug.mm}`;
                 if (ug.axis === 'x') {
-                  tryX(ug.pos - candCenterX, ug.pos, 'user-guide', `خط إرشاد عمودي (X: ${gLbl}mm)`);
-                  tryX(ug.pos - candLeft, ug.pos, 'user-guide', `محاذاة لخط إرشاد (X: ${gLbl}mm)`);
-                  tryX(ug.pos - candRight, ug.pos, 'user-guide', `محاذاة لخط إرشاد (X: ${gLbl}mm)`);
+                  const gOriginXMm = Number((ug.mm + nestingConfig.sheetWidth / 2).toFixed(1));
+                  tryX(ug.pos - candLeft, ug.pos, 'user-guide', `حافة لخط إرشاد X: ${gOriginXMm}mm`, 2, 1.05);
+                  tryX(ug.pos - candRight, ug.pos, 'user-guide', `حافة لخط إرشاد X: ${gOriginXMm}mm`, 2, 1.05);
+                  tryX(ug.pos - candCenterX, ug.pos, 'user-guide', `خط إرشاد عمودي X: ${gOriginXMm}mm`, 2.1, 1.05);
                 } else {
-                  tryY(ug.pos - candCenterY, ug.pos, 'user-guide', `خط إرشاد أفقي (Y: ${gLbl}mm)`);
-                  tryY(ug.pos - candTop, ug.pos, 'user-guide', `محاذاة لخط إرشاد (Y: ${gLbl}mm)`);
-                  tryY(ug.pos - candBottom, ug.pos, 'user-guide', `محاذاة لخط إرشاد (Y: ${gLbl}mm)`);
+                  const gOriginYMm = Number((nestingConfig.sheetHeight / 2 - ug.mm).toFixed(1));
+                  tryY(ug.pos - candBottom, ug.pos, 'user-guide', `حافة لخط إرشاد Y: ${gOriginYMm}mm`, 2, 1.05);
+                  tryY(ug.pos - candTop, ug.pos, 'user-guide', `حافة لخط إرشاد Y: ${gOriginYMm}mm`, 2, 1.05);
+                  tryY(ug.pos - candCenterY, ug.pos, 'user-guide', `خط إرشاد أفقي Y: ${gOriginYMm}mm`, 2.1, 1.05);
                 }
               }
             }
 
             if (snapToGridEnabled && snapGridStepMm > 0) {
               const gridStepPx = Math.max(1, snapGridStepMm * scalePx);
-              const nearestGridCenterX = Math.round(candCenterX / gridStepPx) * gridStepPx;
-              const nearestGridLeftX = Math.round(candLeft / gridStepPx) * gridStepPx;
-              const nearestGridCenterY = Math.round(candCenterY / gridStepPx) * gridStepPx;
-              const nearestGridTopY = Math.round(candTop / gridStepPx) * gridStepPx;
-              const gridCenterXMm = Math.round(nearestGridCenterX / scalePx);
-              const gridLeftXMm = Math.round(nearestGridLeftX / scalePx);
-              const gridCenterYMm = Math.round(nearestGridCenterY / scalePx);
-              const gridTopYMm = Math.round(nearestGridTopY / scalePx);
+              // Snap strictly relative to Bottom-Left Origin (sheetLeftPx, sheetBottomPx) matching rendered SVG grid!
+              const snapXFromOrigin = (px: number) => {
+                const relMm = Math.round((px - sheetLeftPx) / gridStepPx) * snapGridStepMm;
+                return { pos: sheetLeftPx + relMm * scalePx, mm: relMm };
+              };
+              const snapYFromOrigin = (px: number) => {
+                const relMm = Math.round((sheetBottomPx - px) / gridStepPx) * snapGridStepMm;
+                return { pos: sheetBottomPx - relMm * scalePx, mm: relMm };
+              };
 
-              tryX(nearestGridCenterX - candCenterX, nearestGridCenterX, 'grid', `شبكة هندسية X: ${gridCenterXMm > 0 ? `+${gridCenterXMm}` : gridCenterXMm}mm`);
-              tryX(nearestGridLeftX - candLeft, nearestGridLeftX, 'grid', `حافة الشبكة X: ${gridLeftXMm > 0 ? `+${gridLeftXMm}` : gridLeftXMm}mm`);
-              tryY(nearestGridCenterY - candCenterY, nearestGridCenterY, 'grid', `شبكة هندسية Y: ${gridCenterYMm > 0 ? `+${gridCenterYMm}` : gridCenterYMm}mm`);
-              tryY(nearestGridTopY - candTop, nearestGridTopY, 'grid', `حافة الشبكة Y: ${gridTopYMm > 0 ? `+${gridTopYMm}` : gridTopYMm}mm`);
+              const gLeft = snapXFromOrigin(candLeft);
+              const gRight = snapXFromOrigin(candRight);
+              const gCenterX = snapXFromOrigin(candCenterX);
+              const gBottom = snapYFromOrigin(candBottom);
+              const gTop = snapYFromOrigin(candTop);
+              const gCenterY = snapYFromOrigin(candCenterY);
+
+              // Prioritize bottom-left corner edges (left/bottom) over center/opposite edges
+              tryX(gLeft.pos - candLeft, gLeft.pos, 'grid', `شبكة X: ${gLeft.mm}mm`, 5, 0.72);
+              tryX(gRight.pos - candRight, gRight.pos, 'grid', `شبكة X: ${gRight.mm}mm`, 5.2, 0.65);
+              tryX(gCenterX.pos - candCenterX, gCenterX.pos, 'grid', `مركز الشبكة X: ${gCenterX.mm}mm`, 5.3, 0.62);
+
+              tryY(gBottom.pos - candBottom, gBottom.pos, 'grid', `شبكة Y: ${gBottom.mm}mm`, 5, 0.72);
+              tryY(gTop.pos - candTop, gTop.pos, 'grid', `شبكة Y: ${gTop.mm}mm`, 5.2, 0.65);
+              tryY(gCenterY.pos - candCenterY, gCenterY.pos, 'grid', `مركز الشبكة Y: ${gCenterY.mm}mm`, 5.3, 0.62);
             }
 
             if (bestX) {
               const bx = bestX as SnapCandidate;
               finalDx = rawDx + bx.delta;
-              guides.push({ id: 'snap-x', axis: 'x', pos: Math.round(bx.guidePos), kind: bx.kind, label: bx.label });
+              guides.push({ id: 'snap-x', axis: 'x', pos: bx.guidePos, kind: bx.kind, label: bx.label });
             }
             if (bestY) {
               const by = bestY as SnapCandidate;
               finalDy = rawDy + by.delta;
-              guides.push({ id: 'snap-y', axis: 'y', pos: Math.round(by.guidePos), kind: by.kind, label: by.label });
+              guides.push({ id: 'snap-y', axis: 'y', pos: by.guidePos, kind: by.kind, label: by.label });
             }
 
             const movingW = origRight - origLeft;
@@ -6678,10 +6766,10 @@ export default function App() {
             const nextPockets: { id: string; x: number; y: number; w: number; h: number; active: boolean }[] = [];
 
             if (snapToPocketsEnabled && stationaryBoxes.length > 0 && clusterBounds) {
-              const clMinX = Math.max(-sheetHalfW + marginPx, clusterBounds.minX);
-              const clMaxX = Math.min(sheetHalfW - marginPx, clusterBounds.maxX);
-              const clMinY = Math.max(-sheetHalfH + marginPx, clusterBounds.minY);
-              const clMaxY = Math.min(sheetHalfH - marginPx, clusterBounds.maxY);
+              const clMinX = Math.max(sheetLeftPx + marginPx, clusterBounds.minX);
+              const clMaxX = Math.min(sheetRightPx - marginPx, clusterBounds.maxX);
+              const clMinY = Math.max(sheetTopPx + marginPx, clusterBounds.minY);
+              const clMaxY = Math.min(sheetBottomPx - marginPx, clusterBounds.maxY);
               const searchRadX = movingW * 2.2 + 160;
               const searchRadY = movingH * 2.2 + 160;
               const seenPocket = new Set<string>();
@@ -6694,10 +6782,11 @@ export default function App() {
                 ) {
                   continue;
                 }
+                // Bottom-left aligned smart pockets: right/left aligned to ob.bottom, and stacked ABOVE ob.top
                 const localCandidates = [
-                  { x: ob.right + spacingPx + movingW * 0.5, y: ob.top + movingH * 0.5 },
-                  { x: ob.left - spacingPx - movingW * 0.5, y: ob.top + movingH * 0.5 },
-                  { x: (ob.left + ob.right) * 0.5, y: ob.bottom + spacingPx + movingH * 0.5 },
+                  { x: ob.right + spacingPx + movingW * 0.5, y: ob.bottom - movingH * 0.5 },
+                  { x: ob.left - spacingPx - movingW * 0.5, y: ob.bottom - movingH * 0.5 },
+                  { x: ob.left + movingW * 0.5, y: ob.top - spacingPx - movingH * 0.5 },
                 ];
                 for (let c = 0; c < localCandidates.length && nextPockets.length < 6; c++) {
                   const rp = localCandidates[c];
@@ -6706,7 +6795,7 @@ export default function App() {
                   const t = rp.y - movingH * 0.5;
                   const bt = rp.y + movingH * 0.5;
                   if (l < clMinX - 2 || r > clMaxX + 2 || t < clMinY - 2 || bt > clMaxY + 2) continue;
-                  if (l < -sheetHalfW + marginPx || r > sheetHalfW - marginPx || t < -sheetHalfH + marginPx || bt > sheetHalfH - marginPx) continue;
+                  if (l < sheetLeftPx + marginPx || r > sheetRightPx - marginPx || t < sheetTopPx + marginPx || bt > sheetBottomPx - marginPx) continue;
                   let hitsOther = false;
                   for (let j = 0; j < stationaryBoxes.length; j++) {
                     const sb = stationaryBoxes[j];
@@ -6722,35 +6811,47 @@ export default function App() {
                   const dist = Math.hypot(rp.x - curCx, rp.y - curCy);
                   nextPockets.push({
                     id: `pkt_${pk}`,
-                    x: Math.round(rp.x),
-                    y: Math.round(rp.y),
-                    w: Math.round(movingW),
-                    h: Math.round(movingH),
+                    x: rp.x,
+                    y: rp.y,
+                    w: movingW,
+                    h: movingH,
                     active: dist <= snapThreshold * 2.0,
                   });
                 }
               }
 
               let bestPocket: (typeof nextPockets)[number] | null = null;
-              let bestPocketDist = Infinity;
+              let bestPocketScore = Infinity;
               for (let i = 0; i < nextPockets.length; i++) {
                 const pk = nextPockets[i];
                 if (!pk.active) continue;
                 const d = Math.hypot(pk.x - (origCenterX + rawDx), pk.y - (origCenterY + rawDy));
-                if (d < bestPocketDist) {
-                  bestPocketDist = d;
+                const originBias = Math.hypot(pk.x - sheetLeftPx, sheetBottomPx - pk.y) * 0.015;
+                if (d + originBias < bestPocketScore) {
+                  bestPocketScore = d + originBias;
                   bestPocket = pk;
                 }
               }
               if (bestPocket) {
                 finalDx = bestPocket.x - origCenterX;
                 finalDy = bestPocket.y - origCenterY;
+                const pkXMm = toOriginXMm(bestPocket.x - bestPocket.w * 0.5);
+                const pkYMm = toOriginYMm(bestPocket.y + bestPocket.h * 0.5);
+                // Replace stale axis guides with aligned bottom-left pocket lock lines
+                guides.length = 0;
                 guides.push({
-                  id: 'snap-pocket',
+                  id: 'snap-pocket-x',
                   axis: 'x',
-                  pos: bestPocket.x,
+                  pos: bestPocket.x - bestPocket.w * 0.5,
                   kind: 'item-edge',
-                  label: `جيب فارغ (${nestingConfig.partSpacing}mm ✓)`,
+                  label: `جيب ذكي X: ${pkXMm}mm`,
+                });
+                guides.push({
+                  id: 'snap-pocket-y',
+                  axis: 'y',
+                  pos: bestPocket.y + bestPocket.h * 0.5,
+                  kind: 'item-edge',
+                  label: `جيب ذكي Y: ${pkYMm}mm (${nestingConfig.partSpacing}mm ✓)`,
                 });
               }
             }
@@ -6826,13 +6927,13 @@ export default function App() {
             setActiveSnapGuides(guides);
           }
 
-          // GPU-composited direct DOM transform update — ZERO React re-renders per drag frame!
+          // GPU-composited direct DOM transform update — sub-pixel precision preserves exact bottom-left snap alignment
           for (let i = 0; i < movingMeta.length; i++) {
             const m = movingMeta[i];
             const orig = origPositions[m.id];
             if (!orig) continue;
-            const nx = Math.round(orig.x + finalDx);
-            const ny = Math.round(orig.y + finalDy);
+            const nx = Number((orig.x + finalDx).toFixed(2));
+            const ny = Number((orig.y + finalDy).toFixed(2));
             finalPositions[m.id] = { x: nx, y: ny };
             const node = itemDomRefs.current.get(m.id);
             if (node) {
@@ -9018,11 +9119,21 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => handleQuickAlign('distribute-grid')}
+                        title="ترتيب شبكي يبدأ من الزاوية السفلى اليسرى للوح"
                         className="py-1.5 rounded bg-[#162030] hover:bg-[#1E2A3D] text-[10px] font-bold text-[#D98A54] cursor-pointer"
                       >
                         شبكة
                       </button>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => handleQuickAlign('align-origin')}
+                      title="محاذاة العنصر أو التحديد مباشرةً مع زاوية الأصل السفلى اليسرى داخل هامش الأمان"
+                      className="w-full mt-1.5 py-1.5 rounded bg-[#E59462]/15 hover:bg-[#E59462]/25 border border-[#E59462]/50 text-[10px] font-bold text-[#F3A87A] cursor-pointer flex items-center justify-center gap-1.5"
+                    >
+                      <i className="fa-solid fa-crosshairs text-[9px]"></i>
+                      <span>محاذاة لزاوية الأصل (0,0)</span>
+                    </button>
                   </div>
                 )}
               </div>
@@ -10843,17 +10954,17 @@ export default function App() {
                       ref={cursorChipRef}
                       dir="ltr"
                       style={{ opacity: 0, transition: 'opacity 120ms ease-out' }}
-                      className="cad-elevated-overlay absolute top-8 right-3 z-30 pointer-events-none bg-[#0F141D]/96 border border-[#3B465A] px-2.5 py-1 rounded-md text-[10px] font-mono tabular-nums text-[#F8FAFC] flex items-center gap-2"
+                      className="cad-elevated-overlay absolute top-8 right-3 z-30 pointer-events-none bg-[#05070B] border-[1.5px] border-[#94A3B8] px-2.5 py-1 rounded-md text-[10.5px] font-mono tabular-nums text-[#FFFFFF] flex items-center gap-2"
                     >
-                      <span ref={cursorChipXRef} className="text-[#F3A87A] font-bold">
+                      <span ref={cursorChipXRef} className="text-[#F8B488] font-extrabold">
                         X: +0.0 mm
                       </span>
-                      <span className="text-[#475569]">|</span>
-                      <span ref={cursorChipYRef} className="text-[#F8FAFC] font-bold">
+                      <span className="text-[#64748B]">|</span>
+                      <span ref={cursorChipYRef} className="text-[#FFFFFF] font-extrabold">
                         Y: +0.0 mm
                       </span>
                       {smartSnapEnabled && isAltSnapOverridden && (
-                        <span className="px-1.5 py-0.5 rounded bg-[#1E2532] border border-[#E59462]/70 text-[#F3A87A] text-[9px] font-extrabold">
+                        <span className="px-1.5 py-0.5 rounded bg-[#F5A46E] text-[#05070B] text-[9px] font-extrabold">
                           ALT: FREE
                         </span>
                       )}
@@ -10872,15 +10983,15 @@ export default function App() {
                   className="absolute z-30 pointer-events-none flex items-center gap-2"
                 >
                   {isAltSnapOverridden ? (
-                    <div className="cad-elevated-overlay px-2.5 py-1 rounded-md bg-[#0F141D]/96 border border-[#E59462] text-[#F3A87A] text-[10px] font-bold flex items-center gap-1.5">
-                      <i className="fa-solid fa-unlock text-[9px]"></i>
+                    <div className="cad-elevated-overlay cad-snap-badge-in px-2.5 py-1 rounded-md bg-[#05070B] border-[1.5px] border-[#F5A46E] text-[#FDE4D0] text-[10.5px] font-extrabold flex items-center gap-1.5">
+                      <i className="fa-solid fa-unlock text-[9.5px] text-[#F5A46E]"></i>
                       <span>تحريك حر (Alt)</span>
                     </div>
                   ) : (
-                    <div className="cad-elevated-overlay px-2.5 py-1 rounded-md bg-[#0F141D]/96 border border-[#E59462] text-[#F8FAFC] text-[10px] font-mono font-bold flex items-center gap-2">
-                      <span className="w-2 h-2 rounded-full bg-[#E59462] animate-ping" />
-                      <i className="fa-solid fa-magnet text-[#E59462] text-[10px]"></i>
-                      <span className="text-[#F3A87A]">قفل مغناطيسي:</span>
+                    <div className="cad-elevated-overlay cad-snap-badge-in px-2.5 py-1 rounded-md bg-[#05070B] border-[1.5px] border-[#F5A46E] text-[#FFFFFF] text-[10.5px] font-mono font-extrabold flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-[#F5A46E] animate-ping" />
+                      <i className="fa-solid fa-magnet text-[#F5A46E] text-[10px]"></i>
+                      <span className="text-[#F8B488]">قفل مغناطيسي:</span>
                       <span>
                         {activeSnapGuides.map((g) => g.label).join(' · ')}
                       </span>
@@ -11115,10 +11226,13 @@ export default function App() {
 
                 {/* Dynamic Magnetic Smart Snap Guide Lines (Grid, Sheet Edges, Center Lines, Item Centers & Edges, User Guides) */}
                 {activeSnapGuides.map((guide) => {
+                  const isOriginKind = guide.kind === 'sheet-origin';
                   const isCenterKind = guide.kind === 'item-center' || guide.kind === 'sheet-center';
                   const isUserGuideKind = guide.kind === 'user-guide';
                   const isGridKind = guide.kind === 'grid';
-                  const lineColorClass = isCenterKind
+                  const lineColorClass = isOriginKind
+                    ? 'border-[#E59462]'
+                    : isCenterKind
                     ? 'border-[#D98A54]'
                     : guide.kind === 'sheet-edge'
                     ? 'border-amber-400'
@@ -11127,15 +11241,17 @@ export default function App() {
                     : isGridKind
                     ? 'border-[#8B9BB2]'
                     : 'border-cyan-400';
-                  const badgeColorClass = isCenterKind
-                    ? 'bg-[#D98A54] text-[#0A0F17] border-[#F1F5F9]'
+                  const badgeColorClass = isOriginKind
+                    ? 'bg-[#F5A46E] text-[#05070B] border-[#FFFFFF]'
+                    : isCenterKind
+                    ? 'bg-[#E59462] text-[#05070B] border-[#FFFFFF]'
                     : guide.kind === 'sheet-edge'
-                    ? 'bg-amber-500 text-slate-950 border-amber-300'
+                    ? 'bg-amber-400 text-[#05070B] border-[#FFFFFF]'
                     : isUserGuideKind
-                    ? 'bg-fuchsia-400 text-slate-950 border-fuchsia-200'
+                    ? 'bg-fuchsia-300 text-[#05070B] border-[#FFFFFF]'
                     : isGridKind
-                    ? 'bg-[#111824] text-[#D98A54] border-[#D98A54]'
-                    : 'bg-cyan-400 text-slate-950 border-cyan-200';
+                    ? 'bg-[#05070B] text-[#F8B488] border-[#F5A46E]'
+                    : 'bg-sky-300 text-[#05070B] border-[#FFFFFF]';
 
                   const invGuidePx = 1 / Math.max(0.05, zoom);
                   if (guide.axis === 'x') {
@@ -11150,7 +11266,7 @@ export default function App() {
                         className={`absolute pointer-events-none border-dashed ${lineColorClass} z-40 flex flex-col items-center justify-start pt-2`}
                       >
                         <span
-                          className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold font-mono border whitespace-nowrap flex items-center gap-1 ${badgeColorClass}`}
+                          className={`cad-elevated-overlay cad-snap-badge-in px-2 py-0.5 rounded-md text-[10.5px] font-extrabold font-mono border-[1.5px] whitespace-nowrap flex items-center gap-1 ${badgeColorClass}`}
                         >
                           <i className="fa-solid fa-lock text-[8px]"></i>
                           <span>{guide.label}</span>
@@ -11170,7 +11286,7 @@ export default function App() {
                       className={`absolute pointer-events-none border-dashed ${lineColorClass} z-40 flex items-center justify-start pl-2`}
                     >
                       <span
-                        className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold font-mono border whitespace-nowrap -translate-y-3 flex items-center gap-1 ${badgeColorClass}`}
+                        className={`cad-elevated-overlay cad-snap-badge-in px-2 py-0.5 rounded-md text-[10.5px] font-extrabold font-mono border-[1.5px] whitespace-nowrap -translate-y-3 flex items-center gap-1 ${badgeColorClass}`}
                       >
                         <i className="fa-solid fa-lock text-[8px]"></i>
                         <span>{guide.label}</span>
@@ -12047,18 +12163,22 @@ export default function App() {
               {!toolpathModeEnabled && (
                 <div
                   onMouseDown={(e) => e.stopPropagation()}
-                  className="cad-elevated-overlay cad-dock-bar absolute bottom-2.5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1 px-1.5 py-1 rounded-xl border border-[#2C3A50] max-w-[calc(100%-24px)] overflow-x-auto no-scrollbar select-none"
+                  className="cad-elevated-overlay cad-dock-bar absolute bottom-2.5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1 px-1.5 py-1 rounded-xl border border-[#475569] max-w-[calc(100%-24px)] overflow-x-auto no-scrollbar select-none"
                 >
                   {/* 1-Click Add Current Tool Piece */}
                   <button
                     type="button"
                     onClick={handleExecuteGenerate}
-                    title={`إضافة قطعة جديدة من الأداة الحالية (${currentTool.name}) إلى اللوح (${formatShortcutBadge(shortcutBindings.generateShape)})`}
-                    className="px-2 py-1 rounded-lg bg-[#D98A54] hover:bg-[#E59A66] text-[#070A0F] text-[10.5px] font-bold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    data-cad-tooltip={`إضافة قطعة جديدة من الأداة الحالية (${currentTool.name}) إلى اللوح`}
+                    data-cad-shortcut={formatShortcutBadge(shortcutBindings.generateShape)}
+                    data-cad-tooltip-accent="copper"
+                    data-cad-tooltip-pos="top"
+                    aria-label={`إضافة قطعة جديدة من الأداة الحالية (${currentTool.name}) إلى اللوح (${formatShortcutBadge(shortcutBindings.generateShape)})`}
+                    className="px-2 py-1 rounded-lg bg-[#E59462] hover:bg-[#F5A46E] text-[#05070B] text-[10.5px] font-extrabold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <i className="fa-solid fa-plus text-[9.5px]"></i>
                     <span>إضافة</span>
-                    <kbd className="hidden 2xl:inline-block px-1 rounded bg-black/15 text-[8.5px] font-mono">
+                    <kbd className="hidden 2xl:inline-block px-1 rounded bg-black/20 text-[8.5px] font-mono">
                       {formatShortcutBadge(shortcutBindings.generateShape).replace(/\s+/g, '')}
                     </kbd>
                   </button>
@@ -12070,20 +12190,28 @@ export default function App() {
                       isNestingInProgress ? handleStopAutoNesting(e) : handleRunAutoNesting(e)
                     }
                     disabled={canvasItems.length === 0 && !isNestingInProgress}
-                    title={
+                    data-cad-tooltip={
                       nestingConfig.fastPackHeuristic
-                        ? `رص سريع فوري لمربعات الإحاطة للدفعات الكبيرة بدون دورات تدوير جينية (${formatShortcutBadge(shortcutBindings.runNesting)})`
-                        : `ترتيب وتعشيش جميع القطع تلقائياً بأعلى كفاءة على اللوح (${formatShortcutBadge(shortcutBindings.runNesting)})`
+                        ? 'رص سريع فوري لمربعات الإحاطة للدفعات الكبيرة بدون دورات تدوير جينية'
+                        : 'ترتيب وتعشيش جميع القطع تلقائياً بأعلى كفاءة على اللوح'
                     }
-                    className="px-2 py-1 rounded-lg bg-[#162030] hover:bg-[#1E2A3D] disabled:opacity-40 disabled:pointer-events-none text-[#F1F5F9] border border-[#243044] text-[10.5px] font-bold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    data-cad-shortcut={formatShortcutBadge(shortcutBindings.runNesting)}
+                    data-cad-tooltip-accent="copper"
+                    data-cad-tooltip-pos="top"
+                    aria-label={
+                      nestingConfig.fastPackHeuristic
+                        ? `رص سريع فوري لمربعات الإحاطة للدفعات الكبيرة (${formatShortcutBadge(shortcutBindings.runNesting)})`
+                        : `ترتيب وتعشيش جميع القطع تلقائياً بأعلى كفاءة (${formatShortcutBadge(shortcutBindings.runNesting)})`
+                    }
+                    className="px-2 py-1 rounded-lg bg-[#162030] hover:bg-[#223047] disabled:opacity-45 disabled:pointer-events-none text-[#FFFFFF] border border-[#3B4B64] text-[10.5px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <i
                       className={`fa-solid ${
                         isNestingInProgress
                           ? 'fa-stop text-rose-400'
                           : nestingConfig.fastPackHeuristic
-                          ? 'fa-bolt text-amber-400'
-                          : 'fa-table-cells-large text-[#D98A54]'
+                          ? 'fa-bolt text-amber-300'
+                          : 'fa-table-cells-large text-[#F5A46E]'
                       } text-[9.5px]`}
                     ></i>
                     <span>
@@ -12094,22 +12222,25 @@ export default function App() {
                         : 'تعشيش'}
                     </span>
                     {!isNestingInProgress && (
-                      <kbd className="hidden 2xl:inline-block px-1 rounded bg-[#0A0F17] text-[#D98A54] text-[8.5px] font-mono">
+                      <kbd className="hidden 2xl:inline-block px-1 rounded bg-[#05070B] text-[#F5A46E] text-[8.5px] font-mono border border-[#F5A46E]/35">
                         {formatShortcutBadge(shortcutBindings.runNesting).replace(/\s+/g, '')}
                       </kbd>
                     )}
                   </button>
 
-                  <span className="w-px h-4 bg-[#243044] mx-0.5 shrink-0" />
+                  <span className="w-px h-4 bg-[#3B4B64] mx-0.5 shrink-0" />
 
                   {/* 1-Click Fit Sheet to Screen */}
                   <button
                     type="button"
                     onClick={handleZoomToFitSheet}
-                    title={`توسيط وملاءمة لوح الخامة بالكامل داخل الشاشة (${formatShortcutBadge(shortcutBindings.fitSheet)})`}
-                    className="px-1.5 py-1 rounded-lg bg-[#162030] hover:bg-[#1E2A3D] text-[#F1F5F9] text-[10.5px] font-bold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    data-cad-tooltip="توسيط وملاءمة لوح الخامة بالكامل داخل الشاشة"
+                    data-cad-shortcut={formatShortcutBadge(shortcutBindings.fitSheet)}
+                    data-cad-tooltip-pos="top"
+                    aria-label={`توسيط وملاءمة لوح الخامة بالكامل داخل الشاشة (${formatShortcutBadge(shortcutBindings.fitSheet)})`}
+                    className="px-1.5 py-1 rounded-lg bg-[#162030] hover:bg-[#223047] text-[#FFFFFF] border border-[#2F3F57] text-[10.5px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    <i className="fa-solid fa-expand text-[#D98A54] text-[9.5px]"></i>
+                    <i className="fa-solid fa-expand text-[#F5A46E] text-[9.5px]"></i>
                     <span>احتواء</span>
                   </button>
 
@@ -12117,14 +12248,17 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => executeShortcutAction('cycleGridStyle')}
-                    title={`تغيير نمط الشبكة الهندسية الخلفية (${formatShortcutBadge(shortcutBindings.cycleGridStyle)})`}
-                    className={`px-1.5 py-1 rounded-lg text-[10.5px] font-bold flex items-center gap-1 border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    data-cad-tooltip="تغيير نمط الشبكة الهندسية الخلفية"
+                    data-cad-shortcut={formatShortcutBadge(shortcutBindings.cycleGridStyle)}
+                    data-cad-tooltip-pos="top"
+                    aria-label={`تغيير نمط الشبكة الهندسية الخلفية (${formatShortcutBadge(shortcutBindings.cycleGridStyle)})`}
+                    className={`px-1.5 py-1 rounded-lg text-[10.5px] font-bold flex items-center gap-1 border cursor-pointer whitespace-nowrap shrink-0 ${
                       gridStyle !== 'none'
-                        ? 'bg-[#162030] hover:bg-[#1E2A3D] text-[#F1F5F9] border-[#D98A54]/35'
-                        : 'bg-[#0A0F17] text-[#8B9BB2] border-[#243044]'
+                        ? 'bg-[#162030] hover:bg-[#223047] text-[#FFFFFF] border-[#F5A46E]/60'
+                        : 'bg-[#0A0F17] text-[#CBD5E1] border-[#3B4B64]'
                     }`}
                   >
-                    <i className="fa-solid fa-border-all text-[#D98A54] text-[9.5px]"></i>
+                    <i className="fa-solid fa-border-all text-[#F5A46E] text-[9.5px]"></i>
                     <span>
                       {gridStyle === 'lines'
                         ? 'خطوط'
@@ -12140,11 +12274,15 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setSmartSnapEnabled((prev) => !prev)}
-                    title={`تفعيل أو إيقاف الجذب المغناطيسي الذكي للشبكة وحواف القطع (${formatShortcutBadge(shortcutBindings.toggleSmartSnap)})`}
-                    className={`px-1.5 py-1 rounded-lg text-[10.5px] font-bold flex items-center gap-1 border transition-colors cursor-pointer whitespace-nowrap shrink-0 font-mono tabular-nums ${
+                    data-cad-tooltip="تفعيل أو إيقاف الجذب المغناطيسي الذكي للشبكة وحواف القطع"
+                    data-cad-shortcut={formatShortcutBadge(shortcutBindings.toggleSmartSnap)}
+                    data-cad-tooltip-accent="copper"
+                    data-cad-tooltip-pos="top"
+                    aria-label={`تفعيل أو إيقاف الجذب المغناطيسي الذكي للشبكة وحواف القطع (${formatShortcutBadge(shortcutBindings.toggleSmartSnap)})`}
+                    className={`px-1.5 py-1 rounded-lg text-[10.5px] font-bold flex items-center gap-1 border cursor-pointer whitespace-nowrap shrink-0 font-mono tabular-nums ${
                       smartSnapEnabled
-                        ? 'bg-[#D98A54]/14 text-[#D98A54] border-[#D98A54]/45'
-                        : 'bg-[#0A0F17] text-[#8B9BB2] border-[#243044]'
+                        ? 'bg-[#F5A46E]/20 text-[#FDE4D0] border-[#F5A46E]'
+                        : 'bg-[#0A0F17] text-[#CBD5E1] border-[#3B4B64]'
                     }`}
                   >
                     <i className="fa-solid fa-magnet text-[9.5px]"></i>
@@ -12154,55 +12292,71 @@ export default function App() {
                   {/* Contextual Quick Actions for Selected Piece */}
                   {activeCanvasItem && !activeCanvasItem.locked && (
                     <>
-                      <span className="w-px h-4 bg-[#243044] mx-0.5 shrink-0" />
+                      <span className="w-px h-4 bg-[#3B4B64] mx-0.5 shrink-0" />
                       <button
                         type="button"
                         onClick={handleRotateSelected90}
-                        title={`تدوير القطعة المحددة 90 درجة (${formatShortcutBadge(shortcutBindings.rotateSelected90)})`}
-                        className="px-1.5 py-1 rounded-lg bg-[#162030] hover:bg-[#1E2A3D] text-[#F1F5F9] text-[10.5px] font-mono tabular-nums font-bold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        data-cad-tooltip="تدوير القطعة المحددة 90 درجة"
+                        data-cad-shortcut={formatShortcutBadge(shortcutBindings.rotateSelected90)}
+                        data-cad-tooltip-pos="top"
+                        aria-label={`تدوير القطعة المحددة 90 درجة (${formatShortcutBadge(shortcutBindings.rotateSelected90)})`}
+                        className="px-1.5 py-1 rounded-lg bg-[#162030] hover:bg-[#223047] text-[#FFFFFF] border border-[#2F3F57] text-[10.5px] font-mono tabular-nums font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                       >
-                        <i className="fa-solid fa-rotate text-[#D98A54] text-[9.5px]"></i>
+                        <i className="fa-solid fa-rotate text-[#F5A46E] text-[9.5px]"></i>
                         <span>90°</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => executeShortcutAction('rotateSelected45')}
-                        title={`تدوير القطعة المحددة 45 درجة (${formatShortcutBadge(shortcutBindings.rotateSelected45)}) | أو [ / ] للتدوير 15°`}
-                        className="px-1.5 py-1 rounded-lg bg-[#162030] hover:bg-[#1E2A3D] text-[#F1F5F9] text-[10.5px] font-mono tabular-nums font-bold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        data-cad-tooltip="تدوير القطعة المحددة 45 درجة (أو [ / ] للتدوير 15°)"
+                        data-cad-shortcut={formatShortcutBadge(shortcutBindings.rotateSelected45)}
+                        data-cad-tooltip-pos="top"
+                        aria-label={`تدوير القطعة المحددة 45 درجة (${formatShortcutBadge(shortcutBindings.rotateSelected45)})`}
+                        className="px-1.5 py-1 rounded-lg bg-[#162030] hover:bg-[#223047] text-[#FFFFFF] border border-[#2F3F57] text-[10.5px] font-mono tabular-nums font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                       >
-                        <i className="fa-solid fa-compass-drafting text-[#D98A54] text-[9.5px]"></i>
+                        <i className="fa-solid fa-compass-drafting text-[#F5A46E] text-[9.5px]"></i>
                         <span>45°</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => handleDuplicateSelected(duplicateOffsetMm)}
-                        title={`تكرار القطعة المحددة فوراً (${formatShortcutBadge(shortcutBindings.duplicateSelected)})`}
-                        className="px-1.5 py-1 rounded-lg bg-[#162030] hover:bg-[#1E2A3D] text-[#F1F5F9] text-[10.5px] font-bold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        data-cad-tooltip="تكرار القطعة المحددة فوراً"
+                        data-cad-shortcut={formatShortcutBadge(shortcutBindings.duplicateSelected)}
+                        data-cad-tooltip-pos="top"
+                        aria-label={`تكرار القطعة المحددة فوراً (${formatShortcutBadge(shortcutBindings.duplicateSelected)})`}
+                        className="px-1.5 py-1 rounded-lg bg-[#162030] hover:bg-[#223047] text-[#FFFFFF] border border-[#2F3F57] text-[10.5px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                       >
-                        <i className="fa-solid fa-clone text-[#D98A54] text-[9.5px]"></i>
+                        <i className="fa-solid fa-clone text-[#F5A46E] text-[9.5px]"></i>
                         <span>نسخ</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => executeShortcutAction('centerSelectedOnSheet')}
-                        title={`توسيط القطعة المحددة في مركز اللوح (0,0) (${formatShortcutBadge(shortcutBindings.centerSelectedOnSheet)})`}
-                        className="px-1.5 py-1 rounded-lg bg-[#162030] hover:bg-[#1E2A3D] text-[#F1F5F9] text-[10.5px] font-bold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        data-cad-tooltip="توسيط القطعة المحددة في منتصف اللوح"
+                        data-cad-shortcut={formatShortcutBadge(shortcutBindings.centerSelectedOnSheet)}
+                        data-cad-tooltip-pos="top"
+                        aria-label={`توسيط القطعة المحددة في منتصف اللوح (${formatShortcutBadge(shortcutBindings.centerSelectedOnSheet)})`}
+                        className="px-1.5 py-1 rounded-lg bg-[#162030] hover:bg-[#223047] text-[#FFFFFF] border border-[#2F3F57] text-[10.5px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                       >
-                        <i className="fa-solid fa-crosshairs text-[#D98A54] text-[9.5px]"></i>
+                        <i className="fa-solid fa-crosshairs text-[#F5A46E] text-[9.5px]"></i>
                         <span>توسيط</span>
                       </button>
                       <button
                         type="button"
                         onClick={handleDeleteSelected}
-                        title="حذف القطعة المحددة (Delete / Backspace)"
-                        className="px-1.5 py-1 rounded-lg bg-rose-950/45 hover:bg-rose-900/65 text-rose-300 border border-rose-800/50 text-[10.5px] font-bold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        data-cad-tooltip="حذف القطعة المحددة"
+                        data-cad-shortcut="Del"
+                        data-cad-tooltip-accent="danger"
+                        data-cad-tooltip-pos="top"
+                        aria-label="حذف القطعة المحددة (Delete / Backspace)"
+                        className="px-1.5 py-1 rounded-lg bg-rose-950/70 hover:bg-rose-900 text-rose-200 border border-rose-500/70 text-[10.5px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                       >
                         <i className="fa-solid fa-trash-can text-[9.5px]"></i>
                       </button>
                     </>
                   )}
 
-                  <span className="w-px h-4 bg-[#243044] mx-0.5 shrink-0" />
+                  <span className="w-px h-4 bg-[#3B4B64] mx-0.5 shrink-0" />
 
                   {/* 1-Click Universal 3D Preview for Active Design / Box / Imported File */}
                   <button
@@ -12211,14 +12365,17 @@ export default function App() {
                       setPreview3DOverrideItem(null);
                       setBox3DPreviewOpen(true);
                     }}
-                    title="فتح معاينة ثلاثية الأبعاد 3D تفاعلية للقطعة الحالية أو اللوح بالكامل"
-                    className={`px-2 py-1 rounded-lg text-[10.5px] font-bold flex items-center gap-1 border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    data-cad-tooltip="فتح معاينة ثلاثية الأبعاد 3D تفاعلية للقطعة الحالية أو اللوح بالكامل"
+                    data-cad-tooltip-accent="sky"
+                    data-cad-tooltip-pos="top"
+                    aria-label="فتح معاينة ثلاثية الأبعاد 3D تفاعلية للقطعة الحالية أو اللوح بالكامل"
+                    className={`px-2 py-1 rounded-lg text-[10.5px] font-bold flex items-center gap-1 border cursor-pointer whitespace-nowrap shrink-0 ${
                       box3DPreviewOpen
-                        ? 'bg-[#D98A54]/20 text-[#F3A87A] border-[#D98A54]'
-                        : 'bg-[#132033] hover:bg-[#1B2D47] text-sky-200 border-sky-400/45'
+                        ? 'bg-[#F5A46E]/25 text-[#FDE4D0] border-[#F5A46E]'
+                        : 'bg-[#132033] hover:bg-[#1D314E] text-[#E0F2FE] border-sky-400/70'
                     }`}
                   >
-                    <i className="fa-solid fa-cube text-sky-400 text-[9.5px]"></i>
+                    <i className="fa-solid fa-cube text-sky-300 text-[9.5px]"></i>
                     <span>3D</span>
                   </button>
 
@@ -12226,14 +12383,17 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setBoxAssemblyGuideOpen(true)}
-                      title="فتح دليل التجميع التفاعلي خطوة بخطوة لتوضيح ترتيب الأصابع ومواضع الغراء"
-                      className={`px-2 py-1 rounded-lg text-[10.5px] font-bold flex items-center gap-1 border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      data-cad-tooltip="فتح دليل التجميع التفاعلي خطوة بخطوة لتوضيح ترتيب الأصابع ومواضع الغراء"
+                      data-cad-tooltip-accent="copper"
+                      data-cad-tooltip-pos="top"
+                      aria-label="فتح دليل التجميع التفاعلي خطوة بخطوة"
+                      className={`px-2 py-1 rounded-lg text-[10.5px] font-bold flex items-center gap-1 border cursor-pointer whitespace-nowrap shrink-0 ${
                         boxAssemblyGuideOpen
-                          ? 'bg-[#D98A54]/25 text-[#F3A87A] border-[#D98A54]'
-                          : 'bg-[#1E1915] hover:bg-[#2A221B] text-[#F3A87A] border-[#D98A54]/50'
+                          ? 'bg-[#F5A46E]/25 text-[#FDE4D0] border-[#F5A46E]'
+                          : 'bg-[#1E1915] hover:bg-[#2F251D] text-[#FDE4D0] border-[#F5A46E]/70'
                       }`}
                     >
-                      <i className="fa-solid fa-list-check text-[#D98A54] text-[9.5px]"></i>
+                      <i className="fa-solid fa-list-check text-[#F5A46E] text-[9.5px]"></i>
                       <span>التجميع</span>
                     </button>
                   )}
@@ -12242,14 +12402,18 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setShowGeometryCognition((prev) => !prev)}
-                    title={`الإدراك الرياضي للبوكسات ودراسة التقاطعات الهندسية (${formatShortcutBadge(shortcutBindings.toggleGeometryCognition)})`}
-                    className={`px-2 py-1 rounded-lg text-[10.5px] font-bold flex items-center gap-1 border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    data-cad-tooltip="الإدراك الرياضي للبوكسات ودراسة التقاطعات الهندسية"
+                    data-cad-shortcut={formatShortcutBadge(shortcutBindings.toggleGeometryCognition)}
+                    data-cad-tooltip-accent="sky"
+                    data-cad-tooltip-pos="top"
+                    aria-label={`الإدراك الرياضي للبوكسات ودراسة التقاطعات الهندسية (${formatShortcutBadge(shortcutBindings.toggleGeometryCognition)})`}
+                    className={`px-2 py-1 rounded-lg text-[10.5px] font-bold flex items-center gap-1 border cursor-pointer whitespace-nowrap shrink-0 ${
                       showGeometryCognition
-                        ? 'bg-sky-500/20 text-sky-200 border-sky-400'
-                        : 'bg-[#162030] hover:bg-[#1E2A3D] text-[#F1F5F9] border-[#243044]'
+                        ? 'bg-sky-500/25 text-[#FFFFFF] border-sky-300'
+                        : 'bg-[#162030] hover:bg-[#223047] text-[#FFFFFF] border-[#3B4B64]'
                     }`}
                   >
-                    <i className="fa-solid fa-cubes-stacked text-sky-400 text-[9.5px]"></i>
+                    <i className="fa-solid fa-cubes-stacked text-sky-300 text-[9.5px]"></i>
                     <span>الإدراك</span>
                   </button>
 
@@ -12257,10 +12421,12 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setQuoteModalOpen(true)}
-                    title="حاسبة التسعير والتكلفة ونسخ عرض السعر للواتساب + بطاقة اختبار الكيرف"
-                    className="px-2 py-1 rounded-lg bg-[#162030] hover:bg-[#1E2A3D] text-emerald-200 border border-emerald-500/40 text-[10.5px] font-bold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    data-cad-tooltip="حاسبة التسعير والتكلفة ونسخ عرض السعر للواتساب + بطاقة اختبار الكيرف"
+                    data-cad-tooltip-pos="top"
+                    aria-label="حاسبة التسعير والتكلفة وبطاقة اختبار الكيرف"
+                    className="px-2 py-1 rounded-lg bg-[#162030] hover:bg-[#223047] text-emerald-100 border border-emerald-400/65 text-[10.5px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    <i className="fa-solid fa-file-invoice-dollar text-emerald-400 text-[9.5px]"></i>
+                    <i className="fa-solid fa-file-invoice-dollar text-emerald-300 text-[9.5px]"></i>
                     <span>تسعير</span>
                   </button>
 
@@ -12268,19 +12434,23 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setCommandPaletteOpen(true)}
-                    title="لوحة الأوامر السريعة والبحث الفوري في جميع الأدوات (Ctrl+K)"
-                    className="px-1.5 py-1 rounded-lg bg-[#162030] hover:bg-[#1E2A3D] text-[#D98A54] border border-[#D98A54]/35 text-[10.5px] font-bold flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    data-cad-tooltip="لوحة الأوامر السريعة والبحث الفوري في جميع الأدوات"
+                    data-cad-shortcut="Ctrl+K"
+                    data-cad-tooltip-accent="copper"
+                    data-cad-tooltip-pos="top"
+                    aria-label="لوحة الأوامر السريعة والبحث الفوري في جميع الأدوات (Ctrl+K)"
+                    className="px-1.5 py-1 rounded-lg bg-[#162030] hover:bg-[#223047] text-[#F8B488] border border-[#F5A46E]/65 text-[10.5px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <i className="fa-solid fa-magnifying-glass text-[9.5px]"></i>
-                    <kbd className="text-[9px] font-mono text-[#F1F5F9]">⌘K</kbd>
+                    <kbd className="text-[9px] font-mono text-[#FFFFFF]">⌘K</kbd>
                   </button>
                 </div>
               )}
 
               {/* Multi-Sheet Switcher Bar (shown when split into multiple sheets) */}
               {multiSheetPlan && multiSheetPlan.totalSheets > 1 && (
-                <div className="cad-glass-panel absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1 px-2 py-1 rounded-xl border border-[#2C3A50] max-w-[calc(100%-24px)] overflow-x-auto no-scrollbar font-mono tabular-nums">
-                  <span className="text-[10px] font-bold text-emerald-300 px-1.5 flex items-center gap-1 whitespace-nowrap">
+                <div className="cad-glass-panel absolute top-2.5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1 px-2 py-1 rounded-xl border border-[#475569] max-w-[calc(100%-24px)] overflow-x-auto no-scrollbar font-mono tabular-nums">
+                  <span className="text-[10px] font-bold text-emerald-200 px-1.5 flex items-center gap-1 whitespace-nowrap">
                     <i className="fa-solid fa-layer-group"></i>
                     <span>{multiSheetPlan.totalSheets} ألواح</span>
                   </span>
@@ -12291,8 +12461,8 @@ export default function App() {
                       onClick={() => handleSwitchMultiSheet(sh.sheetIndex)}
                       className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
                         sh.sheetIndex === activeSheetIndex
-                          ? 'bg-[#D98A54]/25 border-[#D98A54] text-[#F1F5F9]'
-                          : 'bg-[#0A0F17] border-[#243044] text-[#8B9BB2] hover:text-[#F1F5F9]'
+                          ? 'bg-[#F5A46E]/25 border-[#F5A46E] text-[#FFFFFF]'
+                          : 'bg-[#0A0F17] border-[#3B4B64] text-[#CBD5E1] hover:text-[#FFFFFF]'
                       }`}
                     >
                       {sh.labelAr} ({sh.itemCount}) · {sh.utilizationPercent}%
@@ -12301,8 +12471,10 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleExportAllSheetsDxf}
-                    title="تنزيل جميع الألواح كملفات DXF R12 منفصلة"
-                    className="px-2 py-0.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/45 text-emerald-200 text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                    data-cad-tooltip="تنزيل جميع الألواح كملفات DXF R12 منفصلة"
+                    data-cad-tooltip-pos="bottom"
+                    aria-label="تنزيل جميع الألواح كملفات DXF R12 منفصلة"
+                    className="px-2 py-0.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/70 text-emerald-100 text-[10px] font-bold cursor-pointer whitespace-nowrap"
                   >
                     تصدير الكل
                   </button>
@@ -12316,8 +12488,11 @@ export default function App() {
                       setActiveSheetIndex(0);
                       commitCanvasItems(all);
                     }}
-                    title="دمج جميع الألواح في لوح واحد"
-                    className="px-1.5 py-0.5 rounded-lg bg-[#0A0F17] border border-[#243044] text-[#8B9BB2] hover:text-rose-300 text-[10px] cursor-pointer"
+                    data-cad-tooltip="دمج جميع الألواح في لوح واحد"
+                    data-cad-tooltip-accent="danger"
+                    data-cad-tooltip-pos="bottom"
+                    aria-label="دمج جميع الألواح في لوح واحد"
+                    className="px-1.5 py-0.5 rounded-lg bg-[#0A0F17] border border-[#3B4B64] text-[#CBD5E1] hover:text-rose-200 hover:border-rose-400 text-[10px] cursor-pointer"
                   >
                     ×
                   </button>
@@ -12892,6 +13067,8 @@ export default function App() {
           setRecoverySnapshot(null);
         }}
       />
+
+      <CadWorkshopTooltipLayer />
     </div>
   );
 }

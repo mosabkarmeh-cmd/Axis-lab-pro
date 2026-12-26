@@ -92,6 +92,9 @@ export interface NestingWorkerRequest {
   populationSize: number;
   generations: number;
   mutationRate: number;
+  globalBestFitness?: number;
+  coarseMode?: boolean;
+  maxAllowedSheets?: number;
   seedChromosomes: Array<{ sequence: number[]; rotations: number[] }>;
 }
 
@@ -109,6 +112,9 @@ export interface NestingWorkerBatchTask {
   prioritizeCompactness: boolean;
   compactFirstWeightModifier: number;
   mutationRate: number;
+  globalBestFitness?: number;
+  coarseMode?: boolean;
+  maxAllowedSheets?: number;
   chromosomes: Array<{ sequence: number[]; rotations: number[] }>;
 }
 
@@ -260,13 +266,17 @@ function rotateAndNormalizePolygon(poly, angleDeg, spacingInflation, rawHoles) {
     }
   }
 
-  // Precompute local edge coordinates & AABBs into flat Float64Arrays for 3x faster inner loop collision checks
+  // Precompute local edge coordinates & AABBs into flat Float64Arrays for faster inner loop collision checks
   const edgeBounds = new Float64Array(cleanLen * 8);
   const rawEdgeBounds = new Float64Array(cleanLen * 8);
+  const infXY = new Float64Array(cleanLen * 2);
+  const rawXY = new Float64Array(cleanLen * 2);
   for (let i = 0; i < cleanLen; i++) {
     const inext = (i + 1) % cleanLen;
     const a1 = out[i], a2 = out[inext];
     const base = i * 8;
+    infXY[i * 2] = a1.x;
+    infXY[i * 2 + 1] = a1.y;
     edgeBounds[base] = a1.x;
     edgeBounds[base + 1] = a1.y;
     edgeBounds[base + 2] = a2.x;
@@ -277,6 +287,8 @@ function rotateAndNormalizePolygon(poly, angleDeg, spacingInflation, rawHoles) {
     edgeBounds[base + 7] = a1.y > a2.y ? a1.y : a2.y;
 
     const r1 = rawVertices[i], r2 = rawVertices[inext];
+    rawXY[i * 2] = r1.x;
+    rawXY[i * 2 + 1] = r1.y;
     rawEdgeBounds[base] = r1.x;
     rawEdgeBounds[base + 1] = r1.y;
     rawEdgeBounds[base + 2] = r2.x;
@@ -314,11 +326,31 @@ function rotateAndNormalizePolygon(poly, angleDeg, spacingInflation, rawHoles) {
     }
   }
 
+  // Compute bounding circle radii around shared AABB center for O(1) exact collision reject
+  const bcx = (w + effectiveGap) * 0.5;
+  const bcy = (h + effectiveGap) * 0.5;
+  let maxRawRSq = 0;
+  let maxInfRSq = 0;
+  for (let i = 0; i < cleanLen; i++) {
+    const rdx = rawXY[i * 2] - bcx;
+    const rdy = rawXY[i * 2 + 1] - bcy;
+    const rrsq = rdx * rdx + rdy * rdy;
+    if (rrsq > maxRawRSq) maxRawRSq = rrsq;
+    const idx2 = infXY[i * 2] - bcx;
+    const idy2 = infXY[i * 2 + 1] - bcy;
+    const irsq = idx2 * idx2 + idy2 * idy2;
+    if (irsq > maxInfRSq) maxInfRSq = irsq;
+  }
+  const boundR = Math.max(Math.sqrt(maxRawRSq) + halfGap, Math.sqrt(maxInfRSq));
+
   return {
     vertices: out,
     rawVertices,
+    infXY,
+    rawXY,
     edgeBounds,
     rawEdgeBounds,
+    boundR,
     isAxisAlignedRect: isTrueAxisAlignedRect,
     fillRatio,
     holes: normHoles,
@@ -447,6 +479,175 @@ function pointInPolygonOffset(px, py, poly, ox, oy) {
  * Accelerated with O(1) uninflated AABB Euclidean gap reject, O(1) exact rectangle short-circuit,
  * and precomputed Float64Array per-edge bounding-box pruning.
  */
+function pointInFlatPolyOffset(px, py, xy, ox, oy) {
+  const n = xy.length >> 1;
+  let inside = false;
+  const lx = px - ox;
+  const ly = py - oy;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = xy[i * 2], yi = xy[i * 2 + 1];
+    const xj = xy[j * 2], yj = xy[j * 2 + 1];
+    if (((yi > ly) !== (yj > ly)) && (lx < ((xj - xi) * (ly - yi)) / (yj - yi + 1e-12) + xi)) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function hitAnyInList(list, listLen, x, y, w, h, geom) {
+  const eps = 1e-4;
+  const x2 = x + w - eps;
+  const y2 = y + h - eps;
+  const x1 = x + eps;
+  const y1 = y + eps;
+  for (let p = 0; p < listLen; p++) {
+    const pl = list[p];
+    if (x2 <= pl.x || pl.x + pl.w <= x1 || y2 <= pl.y || pl.y + pl.h <= y1) continue;
+    if (polygonsCollide(pl, x, y, w, h, geom)) return true;
+  }
+  return false;
+}
+
+/**
+ * Exact AABB-jump gravity slider (left / up / diagonal):
+ * Jumps instantly across empty corridors before fine-stepping only against
+ * nearby blocking polygons. 100% mathematically equivalent to stepping across
+ * empty space with zero overlap risk.
+ */
+function fastSlideToGravity(list, x, y, w, h, geom, steps, nearBuf, nearSubBuf) {
+  const eps = 1e-4;
+  let nLen = 0;
+  for (let i = 0; i < list.length; i++) {
+    const pl = list[i];
+    if (pl.x < x + w - eps && pl.y < y + h - eps) {
+      nearBuf[nLen++] = pl;
+    }
+  }
+  if (nLen === 0) {
+    return [0, 0];
+  }
+
+  let cx = x;
+  let cy = y;
+
+  // Exact diagonal AABB jump toward (0,0) across completely empty space
+  let maxD = cx < cy ? cx : cy;
+  if (maxD > 0.5) {
+    for (let i = 0; i < nLen; i++) {
+      const pl = nearBuf[i];
+      const dx = cx - (pl.x + pl.w);
+      const dy = cy - (pl.y + pl.h);
+      const d = dx > dy ? dx : dy;
+      if (d <= eps) {
+        // Already overlaps or touches pl's AABB (possible for concave shapes): do not jump!
+        maxD = 0;
+        break;
+      }
+      if (cy + h - d > pl.y + eps && cx + w - d > pl.x + eps && d < maxD) {
+        maxD = d;
+      }
+    }
+    if (maxD > 0.5) {
+      cx -= maxD;
+      cy -= maxD;
+    }
+  }
+
+  // Exact left AABB jump across completely empty space (abort if ANY neighbor AABB already overlaps!)
+  if (cx > 0.5) {
+    let stopX = 0;
+    let canJumpX = true;
+    for (let i = 0; i < nLen; i++) {
+      const pl = nearBuf[i];
+      if (pl.y < cy + h - eps && pl.y + pl.h > cy + eps) {
+        const right = pl.x + pl.w;
+        if (pl.x < cx + w - eps && right > cx + eps) {
+          canJumpX = false;
+          break;
+        }
+        if (right <= cx + eps && right > stopX) stopX = right;
+      }
+    }
+    if (canJumpX && stopX < cx - 0.5) cx = stopX;
+  }
+
+  // Exact up AABB jump across completely empty space (abort if ANY neighbor AABB already overlaps!)
+  if (cy > 0.5) {
+    let stopY = 0;
+    let canJumpY = true;
+    for (let i = 0; i < nLen; i++) {
+      const pl = nearBuf[i];
+      if (pl.x < cx + w - eps && pl.x + pl.w > cx + eps) {
+        const bot = pl.y + pl.h;
+        if (pl.y < cy + h - eps && bot > cy + eps) {
+          canJumpY = false;
+          break;
+        }
+        if (bot <= cy + eps && bot > stopY) stopY = bot;
+      }
+    }
+    if (canJumpY && stopY < cy - 0.5) cy = stopY;
+  }
+
+  // Filter strictly to items still inside [0..cx+w, 0..cy+h] for fine polygon stepping
+  let fLen = 0;
+  for (let i = 0; i < nLen; i++) {
+    const pl = nearBuf[i];
+    if (pl.x < cx + w - eps && pl.y < cy + h - eps) {
+      nearBuf[fLen++] = pl;
+    }
+  }
+  if (fLen === 0) return [0, 0];
+
+  for (let ts = 0; ts < steps.length; ts++) {
+    const st = steps[ts];
+    // Diagonal step against filtered fLen
+    while (cx - st >= 0 && cy - st >= 0) {
+      const tx = cx - st;
+      const ty = cy - st;
+      if (hitAnyInList(nearBuf, fLen, tx, ty, w, h, geom)) break;
+      cx = tx;
+      cy = ty;
+    }
+    // Corridor filter for horizontal (-x) slide
+    let xLen = 0;
+    for (let i = 0; i < fLen; i++) {
+      const pl = nearBuf[i];
+      if (pl.x < cx + w - eps && pl.y < cy + h - eps && pl.y + pl.h > cy + eps) {
+        nearSubBuf[xLen++] = pl;
+      }
+    }
+    if (xLen === 0) {
+      cx = 0;
+    } else {
+      while (cx - st >= 0) {
+        const tx = cx - st;
+        if (hitAnyInList(nearSubBuf, xLen, tx, cy, w, h, geom)) break;
+        cx = tx;
+      }
+    }
+    // Corridor filter for vertical (-y) slide
+    let yLen = 0;
+    for (let i = 0; i < fLen; i++) {
+      const pl = nearBuf[i];
+      if (pl.y < cy + h - eps && pl.x < cx + w - eps && pl.x + pl.w > cx + eps) {
+        nearSubBuf[yLen++] = pl;
+      }
+    }
+    if (yLen === 0) {
+      cy = 0;
+    } else {
+      while (cy - st >= 0) {
+        const ty = cy - st;
+        if (hitAnyInList(nearSubBuf, yLen, cx, ty, w, h, geom)) break;
+        cy = ty;
+      }
+    }
+  }
+
+  return [cx, cy];
+}
+
 function polygonsCollide(placedItem, candX, candY, candW, candH, candGeom) {
   const eps = 1e-4;
   if (
@@ -480,6 +681,18 @@ function polygonsCollide(placedItem, candX, candY, candW, candH, candGeom) {
   // Fast-Path #2: If both shapes are 4-vertex rectangles, AABB + Euclidean gap check is already exact!
   if (placedItem.isAxisAlignedRect && candGeom.isAxisAlignedRect) {
     return true;
+  }
+
+  // Fast-Reject #3: O(1) bounding-circle reject (kills corner-only AABB overlaps on stars, circles, arches, frames)
+  const bRA = placedItem.geom ? placedItem.geom.boundR : 0;
+  const bRB = candGeom.boundR || 0;
+  if (bRA > 0 && bRB > 0) {
+    const cdx = (candX + candW * 0.5) - (placedItem.x + placedItem.w * 0.5);
+    const cdy = (candY + candH * 0.5) - (placedItem.y + placedItem.h * 0.5);
+    const sumR = bRA + bRB;
+    if (cdx * cdx + cdy * cdy >= sumR * sumR) {
+      return false;
+    }
   }
 
   const polyA = placedItem.worldPoly;
@@ -519,17 +732,11 @@ function polygonsCollide(placedItem, candX, candY, candW, candH, candGeom) {
         const bMaxY = ebB[bB + 7] + candY;
         if (bMaxY < aMinY || bMinY > aMaxY) continue;
 
+        const c1x = ebB[bB] + candX, c1y = ebB[bB + 1] + candY;
+        const c2x = ebB[bB + 2] + candX, c2y = ebB[bB + 3] + candY;
         if (
-          segmentsIntersectCoords(
-            a1x,
-            a1y,
-            a2x,
-            a2y,
-            ebB[bB] + candX,
-            ebB[bB + 1] + candY,
-            ebB[bB + 2] + candX,
-            ebB[bB + 3] + candY
-          )
+          (((c2y - a1y) * (c1x - a1x) > (c1y - a1y) * (c2x - a1x)) !== ((c2y - a2y) * (c1x - a2x) > (c1y - a2y) * (c2x - a2x))) &&
+          (((c1y - a1y) * (a2x - a1x) > (a2y - a1y) * (c1x - a1x)) !== ((c2y - a1y) * (a2x - a1x) > (a2y - a1y) * (c2x - a1x)))
         ) {
           return true;
         }
@@ -567,6 +774,8 @@ function polygonsCollide(placedItem, candX, candY, candW, candH, candGeom) {
   const rawB = candGeom.rawVertices;
   const rebA = placedItem.rawEdgeBounds;
   const rebB = candGeom.rawEdgeBounds;
+  const rXYA = placedItem.geom ? placedItem.geom.rawXY : null;
+  const rXYB = candGeom.rawXY || null;
   if (rawA && rawB && rebA && rebB) {
     const rNA = rawA.length;
     const rNB = rawB.length;
@@ -591,101 +800,191 @@ function polygonsCollide(placedItem, candX, candY, candW, candH, candGeom) {
         const bMinY = rebB[bB + 6] + candY;
         const bMaxY = rebB[bB + 7] + candY;
         if (bMaxY < aMinY || bMinY > aMaxY) continue;
+        const c1x = rebB[bB] + candX, c1y = rebB[bB + 1] + candY;
+        const c2x = rebB[bB + 2] + candX, c2y = rebB[bB + 3] + candY;
         if (
-          segmentsIntersectCoords(
-            a1x,
-            a1y,
-            a2x,
-            a2y,
-            rebB[bB] + candX,
-            rebB[bB + 1] + candY,
-            rebB[bB + 2] + candX,
-            rebB[bB + 3] + candY
-          )
+          (((c2y - a1y) * (c1x - a1x) > (c1y - a1y) * (c2x - a1x)) !== ((c2y - a2y) * (c1x - a2x) > (c1y - a2y) * (c2x - a2x))) &&
+          (((c1y - a1y) * (a2x - a1x) > (a2y - a1y) * (c1x - a1x)) !== ((c2y - a1y) * (a2x - a1x) > (a2y - a1y) * (c2x - a1x)))
         ) {
           return true;
         }
       }
     }
 
-    // 2b. Exact Euclidean vertex-to-edge clearance < effectiveGap
-    for (let i = 0; i < rNA; i++) {
-      const bA = i * 8;
-      const eMinX = rebA[bA + 4] + px - clrRadius;
-      const eMaxX = rebA[bA + 5] + px + clrRadius;
-      if (rawBx2 < eMinX || rawBx1 > eMaxX) continue;
-      const eMinY = rebA[bA + 6] + py - clrRadius;
-      const eMaxY = rebA[bA + 7] + py + clrRadius;
-      if (rawBy2 < eMinY || rawBy1 > eMaxY) continue;
+    // 2b. Exact Euclidean vertex-to-edge clearance < effectiveGap (flat Float64Array path)
+    if (rXYA && rXYB) {
+      for (let i = 0; i < rNA; i++) {
+        const bA = i * 8;
+        const eMinX = rebA[bA + 4] + px - clrRadius;
+        const eMaxX = rebA[bA + 5] + px + clrRadius;
+        if (rawBx2 < eMinX || rawBx1 > eMaxX) continue;
+        const eMinY = rebA[bA + 6] + py - clrRadius;
+        const eMaxY = rebA[bA + 7] + py + clrRadius;
+        if (rawBy2 < eMinY || rawBy1 > eMaxY) continue;
 
-      const a1x = rebA[bA] + px, a1y = rebA[bA + 1] + py;
-      const a2x = rebA[bA + 2] + px, a2y = rebA[bA + 3] + py;
+        const a1x = rebA[bA] + px, a1y = rebA[bA + 1] + py;
+        const a2x = rebA[bA + 2] + px, a2y = rebA[bA + 3] + py;
+
+        for (let j = 0; j < rNB; j++) {
+          const bx = rXYB[j * 2] + candX;
+          if (bx < eMinX || bx > eMaxX) continue;
+          const by = rXYB[j * 2 + 1] + candY;
+          if (by < eMinY || by > eMaxY) continue;
+          if (pointToSegmentDistSq(bx, by, a1x, a1y, a2x, a2y) < minClearSq) {
+            return true;
+          }
+        }
+      }
+      for (let j = 0; j < rNB; j++) {
+        const bB = j * 8;
+        const eMinX = rebB[bB + 4] + candX - clrRadius;
+        const eMaxX = rebB[bB + 5] + candX + clrRadius;
+        if (rawAx2 < eMinX || rawAx1 > eMaxX) continue;
+        const eMinY = rebB[bB + 6] + candY - clrRadius;
+        const eMaxY = rebB[bB + 7] + candY + clrRadius;
+        if (rawAy2 < eMinY || rawAy1 > eMaxY) continue;
+
+        const b1x = rebB[bB] + candX, b1y = rebB[bB + 1] + candY;
+        const b2x = rebB[bB + 2] + candX, b2y = rebB[bB + 3] + candY;
+
+        for (let i = 0; i < rNA; i++) {
+          const ax = rXYA[i * 2] + px;
+          if (ax < eMinX || ax > eMaxX) continue;
+          const ay = rXYA[i * 2 + 1] + py;
+          if (ay < eMinY || ay > eMaxY) continue;
+          if (pointToSegmentDistSq(ax, ay, b1x, b1y, b2x, b2y) < minClearSq) {
+            return true;
+          }
+        }
+      }
+
+      // 2c. Full unstrided raw vertex containment check (flat Float64Array path)
+      for (let j = 0; j < rNB; j++) {
+        const bx = rXYB[j * 2] + candX;
+        const by = rXYB[j * 2 + 1] + candY;
+        if (bx >= rawAx1 && bx <= rawAx2 && by >= rawAy1 && by <= rawAy2) {
+          if (pointInFlatPolyOffset(bx, by, rXYA, px, py)) return true;
+        }
+      }
+      for (let i = 0; i < rNA; i++) {
+        const ax = rXYA[i * 2] + px;
+        const ay = rXYA[i * 2 + 1] + py;
+        if (ax >= rawBx1 && ax <= rawBx2 && ay >= rawBy1 && ay <= rawBy2) {
+          if (pointInFlatPolyOffset(ax, ay, rXYB, candX, candY)) return true;
+        }
+      }
+    } else {
+      for (let i = 0; i < rNA; i++) {
+        const bA = i * 8;
+        const eMinX = rebA[bA + 4] + px - clrRadius;
+        const eMaxX = rebA[bA + 5] + px + clrRadius;
+        if (rawBx2 < eMinX || rawBx1 > eMaxX) continue;
+        const eMinY = rebA[bA + 6] + py - clrRadius;
+        const eMaxY = rebA[bA + 7] + py + clrRadius;
+        if (rawBy2 < eMinY || rawBy1 > eMaxY) continue;
+
+        const a1x = rebA[bA] + px, a1y = rebA[bA + 1] + py;
+        const a2x = rebA[bA + 2] + px, a2y = rebA[bA + 3] + py;
+
+        for (let j = 0; j < rNB; j++) {
+          const bx = rawB[j].x + candX;
+          if (bx < eMinX || bx > eMaxX) continue;
+          const by = rawB[j].y + candY;
+          if (by < eMinY || by > eMaxY) continue;
+          if (pointToSegmentDistSq(bx, by, a1x, a1y, a2x, a2y) < minClearSq) {
+            return true;
+          }
+        }
+      }
+      for (let j = 0; j < rNB; j++) {
+        const bB = j * 8;
+        const eMinX = rebB[bB + 4] + candX - clrRadius;
+        const eMaxX = rebB[bB + 5] + candX + clrRadius;
+        if (rawAx2 < eMinX || rawAx1 > eMaxX) continue;
+        const eMinY = rebB[bB + 6] + candY - clrRadius;
+        const eMaxY = rebB[bB + 7] + candY + clrRadius;
+        if (rawAy2 < eMinY || rawAy1 > eMaxY) continue;
+
+        const b1x = rebB[bB] + candX, b1y = rebB[bB + 1] + candY;
+        const b2x = rebB[bB + 2] + candX, b2y = rebB[bB + 3] + candY;
+
+        for (let i = 0; i < rNA; i++) {
+          const ax = rawA[i].x;
+          if (ax < eMinX || ax > eMaxX) continue;
+          const ay = rawA[i].y;
+          if (ay < eMinY || ay > eMaxY) continue;
+          if (pointToSegmentDistSq(ax, ay, b1x, b1y, b2x, b2y) < minClearSq) {
+            return true;
+          }
+        }
+      }
 
       for (let j = 0; j < rNB; j++) {
         const bx = rawB[j].x + candX;
-        if (bx < eMinX || bx > eMaxX) continue;
         const by = rawB[j].y + candY;
-        if (by < eMinY || by > eMaxY) continue;
-        if (pointToSegmentDistSq(bx, by, a1x, a1y, a2x, a2y) < minClearSq) {
-          return true;
+        if (bx >= rawAx1 && bx <= rawAx2 && by >= rawAy1 && by <= rawAy2) {
+          if (pointInPolygonOffset(bx, by, rawA, 0, 0)) return true;
         }
       }
-    }
-    for (let j = 0; j < rNB; j++) {
-      const bB = j * 8;
-      const eMinX = rebB[bB + 4] + candX - clrRadius;
-      const eMaxX = rebB[bB + 5] + candX + clrRadius;
-      if (rawAx2 < eMinX || rawAx1 > eMaxX) continue;
-      const eMinY = rebB[bB + 6] + candY - clrRadius;
-      const eMaxY = rebB[bB + 7] + candY + clrRadius;
-      if (rawAy2 < eMinY || rawAy1 > eMaxY) continue;
-
-      const b1x = rebB[bB] + candX, b1y = rebB[bB + 1] + candY;
-      const b2x = rebB[bB + 2] + candX, b2y = rebB[bB + 3] + candY;
-
       for (let i = 0; i < rNA; i++) {
         const ax = rawA[i].x;
-        if (ax < eMinX || ax > eMaxX) continue;
         const ay = rawA[i].y;
-        if (ay < eMinY || ay > eMaxY) continue;
-        if (pointToSegmentDistSq(ax, ay, b1x, b1y, b2x, b2y) < minClearSq) {
-          return true;
+        if (ax >= rawBx1 && ax <= rawBx2 && ay >= rawBy1 && ay <= rawBy2) {
+          if (pointInPolygonOffset(ax, ay, rawB, candX, candY)) return true;
         }
-      }
-    }
-
-    // 2c. Full unstrided raw vertex containment check (catches any narrow stick or star tip inside another polygon)
-    for (let j = 0; j < rNB; j++) {
-      const bx = rawB[j].x + candX;
-      const by = rawB[j].y + candY;
-      if (bx >= rawAx1 && bx <= rawAx2 && by >= rawAy1 && by <= rawAy2) {
-        if (pointInPolygonOffset(bx, by, rawA, 0, 0)) return true;
-      }
-    }
-    for (let i = 0; i < rNA; i++) {
-      const ax = rawA[i].x;
-      const ay = rawA[i].y;
-      if (ax >= rawBx1 && ax <= rawBx2 && ay >= rawBy1 && ay <= rawBy2) {
-        if (pointInPolygonOffset(ax, ay, rawB, candX, candY)) return true;
       }
     }
   }
 
   // 3. Inflated polygon center & full vertex containment check
-  if (pointInPolygonOffset(candX + candW * 0.5, candY + candH * 0.5, polyA, 0, 0)) {
-    return true;
-  }
-  if (pointInPolygonOffset(placedItem.x + placedItem.w * 0.5, placedItem.y + placedItem.h * 0.5, candPoly, candX, candY)) {
-    return true;
-  }
-  for (let j = 0; j < nB; j++) {
-    if (pointInPolygonOffset(candPoly[j].x + candX, candPoly[j].y + candY, polyA, 0, 0)) {
+  const iXYA = placedItem.geom ? placedItem.geom.infXY : null;
+  const iXYB = candGeom.infXY || null;
+  if (iXYA && iXYB) {
+    const px = placedItem.x, py = placedItem.y;
+    const px2 = px + placedItem.w, py2 = py + placedItem.h;
+    const cx2 = candX + candW, cy2 = candY + candH;
+    const midBx = candX + candW * 0.5, midBy = candY + candH * 0.5;
+    if (midBx >= px && midBx <= px2 && midBy >= py && midBy <= py2) {
+      if (pointInFlatPolyOffset(midBx, midBy, iXYA, px, py)) return true;
+    }
+    const midAx = px + placedItem.w * 0.5, midAy = py + placedItem.h * 0.5;
+    if (midAx >= candX && midAx <= cx2 && midAy >= candY && midAy <= cy2) {
+      if (pointInFlatPolyOffset(midAx, midAy, iXYB, candX, candY)) return true;
+    }
+    for (let j = 0; j < nB; j++) {
+      const bx = iXYB[j * 2] + candX;
+      if (bx < px || bx > px2) continue;
+      const by = iXYB[j * 2 + 1] + candY;
+      if (by < py || by > py2) continue;
+      if (pointInFlatPolyOffset(bx, by, iXYA, px, py)) {
+        return true;
+      }
+    }
+    for (let i = 0; i < nA; i++) {
+      const ax = iXYA[i * 2] + px;
+      if (ax < candX || ax > cx2) continue;
+      const ay = iXYA[i * 2 + 1] + py;
+      if (ay < candY || ay > cy2) continue;
+      if (pointInFlatPolyOffset(ax, ay, iXYB, candX, candY)) {
+        return true;
+      }
+    }
+  } else {
+    if (pointInPolygonOffset(candX + candW * 0.5, candY + candH * 0.5, polyA, 0, 0)) {
       return true;
     }
-  }
-  for (let i = 0; i < nA; i++) {
-    if (pointInPolygonOffset(polyA[i].x, polyA[i].y, candPoly, candX, candY)) {
+    if (pointInPolygonOffset(placedItem.x + placedItem.w * 0.5, placedItem.y + placedItem.h * 0.5, candPoly, candX, candY)) {
       return true;
+    }
+    for (let j = 0; j < nB; j++) {
+      if (pointInPolygonOffset(candPoly[j].x + candX, candPoly[j].y + candY, polyA, 0, 0)) {
+        return true;
+      }
+    }
+    for (let i = 0; i < nA; i++) {
+      if (pointInPolygonOffset(polyA[i].x, polyA[i].y, candPoly, candX, candY)) {
+        return true;
+      }
     }
   }
 
@@ -720,7 +1019,96 @@ function computeContactPerimeter(placedOnSheet, x, y, w, h, usableW, usableH) {
 }
 
 /**
- * Deduplicates candidate rotation angles for symmetric shapes (squares = 1 angle, rectangles = 2 angles)
+ * Computes a fast rotation-symmetry signature for a normalized polygon (including holes)
+ * so mathematically identical silhouettes (e.g. 6-point stars 0°==180°, octagons, frames, ovals)
+ * are never redundantly evaluated across candidate angles.
+ */
+function buildSilhouetteSignature(poly, holes, angleDeg) {
+  if (!poly || poly.length < 3 || poly.length > 96) return null;
+  const rad = (angleDeg * Math.PI) / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  let len = poly.length;
+  if (
+    len > 3 &&
+    Math.hypot(poly[0].x - poly[len - 1].x, poly[0].y - poly[len - 1].y) < 1e-3
+  ) {
+    len--;
+  }
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const xs = new Float64Array(len);
+  const ys = new Float64Array(len);
+  for (let i = 0; i < len; i++) {
+    const rx = poly[i].x * cosA - poly[i].y * sinA;
+    const ry = poly[i].x * sinA + poly[i].y * cosA;
+    xs[i] = rx;
+    ys[i] = ry;
+    if (rx < minX) minX = rx;
+    if (ry < minY) minY = ry;
+    if (rx > maxX) maxX = rx;
+    if (ry > maxY) maxY = ry;
+  }
+  const w = Math.round((maxX - minX) * 2);
+  const h = Math.round((maxY - minY) * 2);
+  const pts = new Array(len);
+  for (let i = 0; i < len; i++) {
+    pts[i] = Math.round((xs[i] - minX) * 2) * 16384 + Math.round((ys[i] - minY) * 2);
+  }
+  pts.sort((a, b) => a - b);
+  let holeSig = "";
+  if (holes && holes.length > 0) {
+    const hParts = [];
+    for (let hi = 0; hi < holes.length; hi++) {
+      const hp = holes[hi];
+      if (!hp || hp.length < 3) continue;
+      let hMinX = Infinity, hMinY = Infinity, hMaxX = -Infinity, hMaxY = -Infinity;
+      for (let k = 0; k < hp.length; k++) {
+        const hx = hp[k].x * cosA - hp[k].y * sinA - minX;
+        const hy = hp[k].x * sinA + hp[k].y * cosA - minY;
+        if (hx < hMinX) hMinX = hx;
+        if (hy < hMinY) hMinY = hy;
+        if (hx > hMaxX) hMaxX = hx;
+        if (hy > hMaxY) hMaxY = hy;
+      }
+      hParts.push(
+        Math.round(hMinX * 2) + ":" + Math.round(hMinY * 2) + ":" + Math.round(hMaxX * 2) + ":" + Math.round(hMaxY * 2)
+      );
+    }
+    hParts.sort();
+    holeSig = "|" + hParts.join(",");
+  }
+  return w + "x" + h + ":" + pts.join(",") + holeSig;
+}
+
+function deduplicateSymmetricAngles(part, orderedAngles) {
+  if (orderedAngles.length <= 1) return orderedAngles;
+  let sigCache = part._symSigCache;
+  if (!sigCache) {
+    sigCache = Object.create(null);
+    part._symSigCache = sigCache;
+  }
+  const seenSigs = new Set();
+  const out = [];
+  for (let i = 0; i < orderedAngles.length; i++) {
+    const a = orderedAngles[i];
+    let sig = sigCache[a];
+    if (sig === undefined) {
+      sig = buildSilhouetteSignature(part.polygon, part.holes, a);
+      sigCache[a] = sig === null ? false : sig;
+    }
+    if (sig === false) {
+      if (!out.includes(a)) out.push(a);
+    } else if (!seenSigs.has(sig)) {
+      seenSigs.add(sig);
+      out.push(a);
+    }
+  }
+  return out;
+}
+
+/**
+ * Deduplicates candidate rotation angles for symmetric shapes (squares = 1 angle, rectangles = 2 angles,
+ * stars/frames/ovals/hexagons = exact silhouette-equivalence deduplication)
  * to avoid 2x-4x redundant NFP collision evaluations.
  */
 function resolveUniqueCandidateAngles(part, primaryAngle, allowRotation90) {
@@ -754,24 +1142,584 @@ function resolveUniqueCandidateAngles(part, primaryAngle, allowRotation90) {
       const a = ordered[i];
       if (!uniq.includes(a)) uniq.push(a);
     }
-    return uniq;
+    return deduplicateSymmetricAngles(part, uniq);
   }
   // Right-triangles, L-brackets, toppers & irregular low-fill shapes prioritize 180° complement pairing first!
   if (part.isTopper || fillRatio < 0.78) {
-    return [normPrimary, flippedAngle, (normPrimary + 90) % 360, (normPrimary + 270) % 360];
+    return deduplicateSymmetricAngles(part, [normPrimary, flippedAngle, (normPrimary + 90) % 360, (normPrimary + 270) % 360]);
   }
-  return [normPrimary, (normPrimary + 90) % 360, flippedAngle, (normPrimary + 270) % 360];
+  return deduplicateSymmetricAngles(part, [normPrimary, (normPrimary + 90) % 360, flippedAngle, (normPrimary + 270) % 360]);
 }
 
 /**
  * Evaluates a single Chromosome using NFP Orbital Candidate Generation + Bottom-Left Fill (BLF)
  */
+function getCanonicalPartAngle(part, rawAngle, allowRotation90) {
+  if (!allowRotation90) return 0;
+  const ptFill = part.area / Math.max(1, (part.width || 1) * (part.height || 1));
+  const isSmallConcave =
+    Boolean(part.isTopper) && ptFill < 0.72 && (part.area < 4800 || Math.max(part.width || 0, part.height || 0) <= 105);
+  const norm = isSmallConcave
+    ? ((Math.round((rawAngle || 0) / 45) * 45) % 360 + 360) % 360
+    : ((Math.round((rawAngle || 0) / 90) * 90) % 360 + 360) % 360;
+  const isRect = part.polygon && part.polygon.length === 4;
+  if (isRect) {
+    if (Math.abs((part.width || 0) - (part.height || 0)) < 0.15) return 0;
+    return norm % 180;
+  }
+  let cmap = part._canonAngleMap;
+  if (!cmap) {
+    cmap = Object.create(null);
+    part._canonAngleMap = cmap;
+    const pool = isSmallConcave ? [0, 45, 90, 135, 180, 225, 270, 315] : [0, 90, 180, 270];
+    const sigToMin = new Map();
+    for (let i = 0; i < pool.length; i++) {
+      const a = pool[i];
+      const sig = buildSilhouetteSignature(part.polygon, part.holes, a);
+      if (sig === null) {
+        cmap[a] = a;
+      } else if (sigToMin.has(sig)) {
+        cmap[a] = sigToMin.get(sig);
+      } else {
+        sigToMin.set(sig, a);
+        cmap[a] = a;
+      }
+    }
+  }
+  return cmap[norm] !== undefined ? cmap[norm] : norm;
+}
+
+function getPartPhenoTag(part) {
+  if (part._phenoTag !== undefined) return part._phenoTag;
+  const tag =
+    (part.signature || part.id || "") +
+    ":" + Math.round((part.width || 0) * 2) +
+    "x" + Math.round((part.height || 0) * 2) +
+    ":" + Math.round(part.area || 0) +
+    ":" + (part.holes ? part.holes.length : 0);
+  part._phenoTag = tag;
+  return tag;
+}
+
+function buildCanonicalPhenotypeKey(seq, rots, parts, allowRotation90) {
+  const out = new Array(seq.length);
+  for (let i = 0; i < seq.length; i++) {
+    const idx = seq[i];
+    const part = parts[idx];
+    if (!part) {
+      out[i] = idx + "@" + (rots[idx] || 0);
+    } else {
+      out[i] = getPartPhenoTag(part) + "@" + getCanonicalPartAngle(part, rots[idx] || 0, allowRotation90);
+    }
+  }
+  return out.join(",");
+}
+
+/**
+ * Builds an L0-cache-resident 32-bit row-bitmask footprint for ultra-fast Stage-1 GA screening.
+ * Every uint32 word packs 32 horizontal cells so collision tests check 32 cells in a single CPU instruction.
+ * Cutout hole interiors remain 0 so hole-nesting candidates are accurately discovered and ranked!
+ */
+function buildRasterFootprint(geom, cellSize) {
+  const rw = Math.max(1, Math.ceil(geom.width / cellSize));
+  const rh = Math.max(1, Math.ceil(geom.height / cellSize));
+  const fw = Math.ceil(rw / 32);
+  const invCell = 1 / cellSize;
+  const infXY = geom.infXY;
+  const holes = geom.holes;
+  const holePad = (geom.effectiveGap || 4) * 0.5 + cellSize * 0.5;
+  const half = cellSize * 0.5;
+  const mask = new Uint32Array(rh * fw);
+
+  if (geom.isAxisAlignedRect && (!holes || holes.length === 0)) {
+    for (let gy = 0; gy < rh; gy++) {
+      const rowBase = gy * fw;
+      for (let gx = 0; gx < rw; gx++) {
+        mask[rowBase + (gx >>> 5)] |= 1 << (gx & 31);
+      }
+    }
+    return { rw, rh, fw, mask, isRect: true };
+  }
+
+  for (let gy = 0; gy < rh; gy++) {
+    const cy = gy * cellSize + half;
+    const rowBase = gy * fw;
+    for (let gx = 0; gx < rw; gx++) {
+      const cx = gx * cellSize + half;
+      let inside = infXY ? pointInFlatPolyOffset(cx, cy, infXY, 0, 0) : pointInPolygonOffset(cx, cy, geom.vertices, 0, 0);
+      if (inside && holes && holes.length > 0) {
+        for (let hi = 0; hi < holes.length; hi++) {
+          const h = holes[hi];
+          if (cx > h.minX + holePad && cx < h.maxX - holePad && cy > h.minY + holePad && cy < h.maxY - holePad) {
+            if (pointInPolygonOffset(cx, cy, h.poly, 0, 0)) {
+              inside = false;
+              break;
+            }
+          }
+        }
+      }
+      if (inside) mask[rowBase + (gx >>> 5)] |= 1 << (gx & 31);
+    }
+  }
+  if (infXY) {
+    const n = infXY.length >> 1;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const x1 = infXY[i * 2], y1 = infXY[i * 2 + 1];
+      const x2 = infXY[j * 2], y2 = infXY[j * 2 + 1];
+      const dist = Math.hypot(x2 - x1, y2 - y1);
+      const steps = Math.max(1, Math.ceil(dist * invCell * 1.5));
+      for (let s = 0; s <= steps; s++) {
+        const t = s / steps;
+        const gx = Math.min(rw - 1, Math.max(0, ((x1 + (x2 - x1) * t) * invCell) | 0));
+        const gy = Math.min(rh - 1, Math.max(0, ((y1 + (y2 - y1) * t) * invCell) | 0));
+        mask[gy * fw + (gx >>> 5)] |= 1 << (gx & 31);
+      }
+    }
+  }
+  return { rw, rh, fw, mask, isRect: false };
+}
+
+// Reusable L0-cache Uint32Array bitmask grids (2.7-4 KB per sheet!)
+const rasterGridPool = [];
+
+/**
+ * Checks if a 32-bit bitmask footprint collides at cell (ox, oy) on a bitmask grid.
+ * Note: grid has 1 extra guard word per row so bit-shifting never needs inner bounds checks.
+ */
+function bitmaskCollides(grid, wpr, foot, ox, oy) {
+  const mask = foot.mask;
+  const rh = foot.rh;
+  const fw = foot.fw;
+  const wShift = ox >>> 5;
+  const bShift = ox & 31;
+  if (fw === 1) {
+    if (bShift === 0) {
+      let gIdx = oy * wpr + wShift;
+      for (let ry = 0; ry < rh; ry++, gIdx += wpr) {
+        if (grid[gIdx] & mask[ry]) return true;
+      }
+      return false;
+    }
+    const invShift = 32 - bShift;
+    let gIdx = oy * wpr + wShift;
+    for (let ry = 0; ry < rh; ry++, gIdx += wpr) {
+      const mv = mask[ry];
+      if ((grid[gIdx] & (mv << bShift)) | (grid[gIdx + 1] & (mv >>> invShift))) return true;
+    }
+    return false;
+  }
+  if (bShift === 0) {
+    for (let ry = 0; ry < rh; ry++) {
+      const gBase = (oy + ry) * wpr + wShift;
+      const mBase = ry * fw;
+      for (let wx = 0; wx < fw; wx++) {
+        if (grid[gBase + wx] & mask[mBase + wx]) return true;
+      }
+    }
+    return false;
+  }
+  const invShift = 32 - bShift;
+  for (let ry = 0; ry < rh; ry++) {
+    const gBase = (oy + ry) * wpr + wShift;
+    const mBase = ry * fw;
+    for (let wx = 0; wx < fw; wx++) {
+      const mv = mask[mBase + wx];
+      if ((grid[gBase + wx] & (mv << bShift)) | (grid[gBase + wx + 1] & (mv >>> invShift))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function bitmaskStamp(grid, wpr, foot, ox, oy) {
+  const mask = foot.mask;
+  const rh = foot.rh;
+  const fw = foot.fw;
+  const wShift = ox >>> 5;
+  const bShift = ox & 31;
+  if (bShift === 0) {
+    for (let ry = 0; ry < rh; ry++) {
+      const gBase = (oy + ry) * wpr + wShift;
+      const mBase = ry * fw;
+      for (let wx = 0; wx < fw; wx++) grid[gBase + wx] |= mask[mBase + wx];
+    }
+    return;
+  }
+  const invShift = 32 - bShift;
+  for (let ry = 0; ry < rh; ry++) {
+    const gBase = (oy + ry) * wpr + wShift;
+    const mBase = ry * fw;
+    for (let wx = 0; wx < fw; wx++) {
+      const mv = mask[mBase + wx];
+      grid[gBase + wx] |= mv << bShift;
+      grid[gBase + wx + 1] |= mv >>> invShift;
+    }
+  }
+}
+
+/**
+ * Ultra-fast Skyline-Indexed + Hole-Pocket 32-bit Bitmask BLF Evaluator for Stage-1 GA Screening.
+ * Evaluates a full 22-part mixed chromosome in ~0.3-1.0ms using O(gw) skyline stops + O(1) hole probes,
+ * with bitmask pocket tucking for concave parts. Always followed by 100% EXACT full-precision NFP polish in Stage 2.
+ */
+function evaluateChromosomeRasterCoarse(chromosome, parts, config, geoCache, evalCache, chromKey) {
+  const seq = chromosome.sequence;
+  const rots = chromosome.rotations;
+  const sheetWidth = config.sheetWidth;
+  const sheetHeight = config.sheetHeight;
+  const sheetMargin = config.sheetMargin;
+  const partSpacing = config.partSpacing;
+  const prioritizeCompactness = config.prioritizeCompactness;
+  const compactFirstWeight = Math.max(
+    1.0,
+    Number(config.compactFirstWeightModifier) || (prioritizeCompactness ? 2.85 : 1.75)
+  );
+  const usableW = Math.max(20, sheetWidth - sheetMargin * 2);
+  const usableH = Math.max(20, sheetHeight - sheetMargin * 2);
+  const cellSize = Math.max(8, Math.min(14, Math.round(Math.max(sheetWidth, sheetHeight) / 96)));
+  const invCell = 1 / cellSize;
+  const gw = Math.max(16, Math.floor(usableW * invCell));
+  const gh = Math.max(16, Math.floor(usableH * invCell));
+  const wpr = Math.ceil(gw / 32) + 1;
+  const gridWords = gh * wpr;
+  const maxAllowedSheets = Number(config.maxAllowedSheets) || 0;
+
+  const getGrid = (shIdx) => {
+    while (rasterGridPool.length <= shIdx) rasterGridPool.push(new Uint32Array(gridWords));
+    const g = rasterGridPool[shIdx];
+    if (g.length !== gridWords) {
+      const ng = new Uint32Array(gridWords);
+      rasterGridPool[shIdx] = ng;
+      return ng;
+    }
+    return g;
+  };
+
+  getGrid(0).fill(0);
+  const sheetSkylines = [new Int16Array(gw)];
+  const sheetHoles = [[]];
+  const sheetHasConcave = [false];
+  const sheetMaxGxs = [0];
+  const sheetMaxGys = [0];
+  const sheetCount = [0];
+  let partsAreaMm2 = 0;
+  let maxUsedX = 0;
+  let maxUsedY = 0;
+  let totalContact = 0;
+  let gravityMoment = 0;
+
+  for (let sIdx = 0; sIdx < seq.length; sIdx++) {
+    const partIdx = seq[sIdx];
+    const part = parts[partIdx];
+    const rawAngle = config.allowRotation90 ? (rots[partIdx] || 0) : 0;
+    const partFill = part.area / Math.max(1, (part.width || 1) * (part.height || 1));
+    const isSmallConcave =
+      Boolean(part.isTopper) && partFill < 0.72 && (part.area < 4800 || Math.max(part.width || 0, part.height || 0) <= 105);
+    const primaryAngle = !config.allowRotation90
+      ? 0
+      : isSmallConcave
+        ? (Math.round(rawAngle / 45) * 45 + 360) % 360
+        : (Math.round(rawAngle / 90) * 90 + 360) % 360;
+    const fullAngles = resolveUniqueCandidateAngles(part, primaryAngle, config.allowRotation90);
+    const angleLimit = fullAngles.length > 2 ? 2 : fullAngles.length;
+
+    let bestSheetIdx = -1;
+    let bestOx = 0;
+    let bestOy = 0;
+    let bestScore = Infinity;
+    let bestFoot = null;
+    let bestGeom = null;
+    let bestInHole = false;
+
+    for (let aIdx = 0; aIdx < angleLimit; aIdx++) {
+      const angle = fullAngles[aIdx];
+      const gKey = partIdx + "_" + angle;
+      let geom = geoCache.get(gKey);
+      if (!geom) {
+        geom = rotateAndNormalizePolygon(part.polygon, angle, partSpacing, part.holes);
+        geoCache.set(gKey, geom);
+      }
+      const rKey = gKey + "_bm" + cellSize;
+      let foot = geoCache.get(rKey);
+      if (!foot) {
+        foot = buildRasterFootprint(geom, cellSize);
+        geoCache.set(rKey, foot);
+      }
+      const rw = foot.rw;
+      const rh = foot.rh;
+      if (rw > gw || rh > gh) continue;
+      const reqW = geom.width;
+      const reqH = geom.height;
+      const halfReqW = reqW * 0.5;
+      const halfReqH = reqH * 0.5;
+      const partAreaBonus = part.area * 1.15 + 7600 * compactFirstWeight;
+
+      for (let shIdx = 0; shIdx < sheetCount.length; shIdx++) {
+        const grid = getGrid(shIdx);
+        const sky = sheetSkylines[shIdx];
+        const holes = sheetHoles[shIdx];
+        const curMx = sheetMaxGxs[shIdx];
+        const curMy = sheetMaxGys[shIdx];
+        const maxOx = gw - rw;
+        const maxOy = gh - rh;
+        const hasPlaced = sheetCount[shIdx] > 0;
+
+        // Tier 1: O(1) interior hole-nesting probe on bitmask
+        if (hasPlaced && holes.length > 0 && rw < gw * 0.5 && rh < gh * 0.5) {
+          for (let hi = 0; hi < holes.length; hi++) {
+            const hb = holes[hi];
+            if (rw > hb.w || rh > hb.h) continue;
+            const hx = hb.x + ((hb.w - rw) >> 1);
+            const hy = hb.y + ((hb.h - rh) >> 1);
+            if (hx < 0 || hy < 0 || hx > maxOx || hy > maxOy) continue;
+            if (!bitmaskCollides(grid, wpr, foot, hx, hy)) {
+              const hScore = -1e8 + hy * 2 + hx;
+              if (hScore < bestScore) {
+                bestScore = hScore;
+                bestSheetIdx = shIdx;
+                bestOx = hx;
+                bestOy = hy;
+                bestFoot = foot;
+                bestGeom = geom;
+                bestInHole = true;
+              }
+              break;
+            }
+          }
+          if (bestInHole) break;
+        }
+
+        if (!hasPlaced) {
+          const envW = rw * cellSize;
+          const envH = rh * cellSize;
+          const radial = Math.sqrt(halfReqW * halfReqW + halfReqH * halfReqH);
+          const score = (radial * 13.0) * compactFirstWeight + (envW * envH * 0.44) / compactFirstWeight;
+          if (score < bestScore) {
+            bestScore = score;
+            bestSheetIdx = shIdx;
+            bestOx = 0;
+            bestOy = 0;
+            bestFoot = foot;
+            bestGeom = geom;
+            bestInHole = false;
+          }
+          continue;
+        }
+
+        // Tier 2: O(gw) Skyline BLF scan with lightweight bitmask concave tuck-down
+        const canTuck = sheetHasConcave[shIdx] || !foot.isRect;
+        const scanMaxX = maxOx < curMx ? maxOx : curMx;
+        const xStep = scanMaxX > 36 ? 2 : 1;
+        let lastOy = -1;
+        for (let ox = 0; ox <= scanMaxX; ox += xStep) {
+          let oy = 0;
+          const endX = ox + rw;
+          for (let kx = ox; kx < endX; kx++) {
+            const sv = sky[kx];
+            if (sv > oy) oy = sv;
+          }
+          if (oy > maxOy) continue;
+          if (oy === lastOy && ox > 0 && ox < scanMaxX) continue;
+          lastOy = oy;
+          if (canTuck && oy > 0) {
+            const maxDrop = oy < 6 ? oy : 6;
+            for (let d = 1; d <= maxDrop; d++) {
+              if (bitmaskCollides(grid, wpr, foot, ox, oy - 1)) break;
+              oy--;
+            }
+          }
+          const gx2 = ox + rw;
+          const gy2 = oy + rh;
+          const growsX = gx2 > curMx ? (gx2 - curMx) * cellSize : 0;
+          const growsY = gy2 > curMy ? (gy2 - curMy) * cellSize : 0;
+          const fitsInside = growsX === 0 && growsY === 0;
+          const cx = ox * cellSize;
+          const cy = oy * cellSize;
+          const envW = (gx2 > curMx ? gx2 : curMx) * cellSize;
+          const envH = (gy2 > curMy ? gy2 : curMy) * cellSize;
+          const rdx = cx + halfReqW;
+          const rdy = cy + halfReqH;
+          const radial = Math.sqrt(rdx * rdx + rdy * rdy);
+          const bonus = fitsInside ? -partAreaBonus : (growsX + growsY) * 24.0;
+          const score = (radial * 13.0) * compactFirstWeight + (cy * 2.1 + cx) + bonus + (envW * envH * 0.44) / compactFirstWeight;
+          if (score < bestScore) {
+            bestScore = score;
+            bestSheetIdx = shIdx;
+            bestOx = ox;
+            bestOy = oy;
+            bestFoot = foot;
+            bestGeom = geom;
+            bestInHole = false;
+          }
+        }
+
+        // Always test exact right edge (curMx, 0) to allow horizontal strip growth
+        if (curMx <= maxOx) {
+          const ox = curMx;
+          const oy = 0;
+          const gx2 = ox + rw;
+          const gy2 = oy + rh;
+          const growsX = (gx2 - curMx) * cellSize;
+          const growsY = gy2 > curMy ? (gy2 - curMy) * cellSize : 0;
+          const cx = ox * cellSize;
+          const envW = gx2 * cellSize;
+          const envH = (gy2 > curMy ? gy2 : curMy) * cellSize;
+          const rdx = cx + halfReqW;
+          const radial = Math.sqrt(rdx * rdx + halfReqH * halfReqH);
+          const score = (radial * 13.0) * compactFirstWeight + cx + (growsX + growsY) * 24.0 + (envW * envH * 0.44) / compactFirstWeight;
+          if (score < bestScore) {
+            bestScore = score;
+            bestSheetIdx = shIdx;
+            bestOx = ox;
+            bestOy = oy;
+            bestFoot = foot;
+            bestGeom = geom;
+            bestInHole = false;
+          }
+        }
+      }
+      if (bestInHole) break;
+    }
+
+    if (bestSheetIdx === -1) {
+      bestSheetIdx = sheetCount.length;
+      if (maxAllowedSheets > 0 && bestSheetIdx + 1 > maxAllowedSheets) {
+        return {
+          fitness: 1e12 + (bestSheetIdx + 1) * 1e9,
+          rawFitness: 1e12,
+          sheetsUsed: bestSheetIdx + 1,
+          placements: [],
+          partsAreaMm2: 0,
+          usedWidthMm: sheetWidth,
+          usedHeightMm: sheetHeight,
+          utilizationPercent: 0,
+          compactEfficiencyPercent: 0,
+          contactPerimeterMm: 0,
+          totalSheetAreaUsageRatio: 1,
+          clusterBoundingBoxWasteRatio: 1,
+          clusterBoundingBoxExcessRatio: 10,
+          compactnessPenalty: 10,
+          compactFirstWeightModifier: compactFirstWeight,
+          aborted: true
+        };
+      }
+      getGrid(bestSheetIdx).fill(0);
+      sheetSkylines.push(new Int16Array(gw));
+      sheetHoles.push([]);
+      sheetHasConcave.push(false);
+      sheetCount.push(0);
+      sheetMaxGxs.push(0);
+      sheetMaxGys.push(0);
+      const cacheKey = partIdx + "_" + primaryAngle;
+      bestGeom = geoCache.get(cacheKey) || rotateAndNormalizePolygon(part.polygon, primaryAngle, partSpacing, part.holes);
+      geoCache.set(cacheKey, bestGeom);
+      const rKey = cacheKey + "_bm" + cellSize;
+      bestFoot = geoCache.get(rKey) || buildRasterFootprint(bestGeom, cellSize);
+      geoCache.set(rKey, bestFoot);
+      bestOx = 0;
+      bestOy = 0;
+      bestInHole = false;
+    }
+
+    bitmaskStamp(getGrid(bestSheetIdx), wpr, bestFoot, bestOx, bestOy);
+    if (!bestInHole) {
+      const sky = sheetSkylines[bestSheetIdx];
+      const topY = bestOy + bestFoot.rh;
+      const endX = bestOx + bestFoot.rw < gw ? bestOx + bestFoot.rw : gw;
+      for (let kx = bestOx; kx < endX; kx++) {
+        if (topY > sky[kx]) sky[kx] = topY;
+      }
+      if (endX > sheetMaxGxs[bestSheetIdx]) sheetMaxGxs[bestSheetIdx] = endX;
+      if (topY > sheetMaxGys[bestSheetIdx]) sheetMaxGys[bestSheetIdx] = topY;
+      if (!bestFoot.isRect) sheetHasConcave[bestSheetIdx] = true;
+    }
+    if (bestGeom.holes && bestGeom.holes.length > 0) {
+      const hList = sheetHoles[bestSheetIdx];
+      const hPad = (bestGeom.effectiveGap || 4) * 0.5;
+      for (let hi = 0; hi < bestGeom.holes.length; hi++) {
+        const bh = bestGeom.holes[hi];
+        const hx1 = bestOx + Math.ceil((bh.minX + hPad) * invCell);
+        const hy1 = bestOy + Math.ceil((bh.minY + hPad) * invCell);
+        const hx2 = bestOx + Math.floor((bh.maxX - hPad) * invCell);
+        const hy2 = bestOy + Math.floor((bh.maxY - hPad) * invCell);
+        if (hx2 - hx1 >= 2 && hy2 - hy1 >= 2) {
+          hList.push({ x: hx1, y: hy1, w: hx2 - hx1, h: hy2 - hy1 });
+        }
+      }
+    }
+    sheetCount[bestSheetIdx]++;
+    partsAreaMm2 += part.area;
+    if (bestSheetIdx === 0) {
+      const ux = sheetMargin + (bestOx + bestFoot.rw) * cellSize;
+      const uy = sheetMargin + (bestOy + bestFoot.rh) * cellSize;
+      if (ux > maxUsedX) maxUsedX = ux;
+      if (uy > maxUsedY) maxUsedY = uy;
+    }
+    const gcx = (bestOx + bestFoot.rw * 0.5) * cellSize;
+    const gcy = (bestOy + bestFoot.rh * 0.5) * cellSize;
+    gravityMoment += Math.sqrt(gcx * gcx + gcy * gcy) * part.area;
+    totalContact += (bestGeom.width + bestGeom.height) * 0.4;
+  }
+
+  const sheetsUsed = sheetCount.length;
+  const totalSheetArea = Math.max(1, sheetsUsed * sheetWidth * sheetHeight);
+  const usedW = Math.min(sheetWidth, Math.max(1, maxUsedX));
+  const usedH = Math.min(sheetHeight, Math.max(1, maxUsedY));
+  const usedBoxArea = Math.max(partsAreaMm2, usedW * usedH);
+  const utilizationPercent = Number(Math.min(100, (partsAreaMm2 / totalSheetArea) * 100).toFixed(1));
+  const compactEfficiencyPercent = Number(Math.min(100, (partsAreaMm2 / usedBoxArea) * 100).toFixed(1));
+  const clusterBoundingBoxWasteRatio = Math.max(0, 1 - partsAreaMm2 / usedBoxArea);
+  const clusterBoundingBoxExcessRatio = Math.max(0, (usedBoxArea - partsAreaMm2) / Math.max(1, partsAreaMm2));
+  const totalSheetAreaUsageRatio = Math.max(0, (totalSheetArea - partsAreaMm2) / totalSheetArea);
+  const gravNorm = gravityMoment / Math.max(1, partsAreaMm2);
+  const usedBoxPerim = 2 * (usedW + usedH);
+  const idealPerim = 4 * Math.sqrt(Math.max(1, partsAreaMm2));
+  const compactnessPenalty = Math.max(0, (usedBoxPerim - idealPerim) / Math.max(1, idealPerim));
+
+  const fitness =
+    sheetsUsed * sheetWidth * sheetHeight +
+    usedBoxArea * 0.08 * compactFirstWeight +
+    gravNorm * 45.0 * compactFirstWeight +
+    clusterBoundingBoxWasteRatio * 24000 * compactFirstWeight -
+    totalContact * 3.0;
+
+  const result = {
+    fitness,
+    rawFitness: fitness,
+    sheetsUsed,
+    placements: [],
+    partsAreaMm2: Math.round(partsAreaMm2),
+    usedWidthMm: Math.round(usedW),
+    usedHeightMm: Math.round(usedH),
+    utilizationPercent,
+    compactEfficiencyPercent,
+    contactPerimeterMm: Math.round(totalContact),
+    totalSheetAreaUsageRatio,
+    clusterBoundingBoxWasteRatio,
+    clusterBoundingBoxExcessRatio,
+    compactnessPenalty,
+    compactFirstWeightModifier: compactFirstWeight,
+    isCoarseScreen: true
+  };
+  if (evalCache && evalCache.size < 1024) {
+    evalCache.set(chromKey, result);
+  }
+  return result;
+}
+
 function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
   const seq = chromosome.sequence;
   const rots = chromosome.rotations;
-  const chromKey = seq.join(",") + "|" + rots.join(",");
+  const isCoarse = Boolean(config.coarseMode);
+  const baseKey = buildCanonicalPhenotypeKey(seq, rots, parts, config.allowRotation90);
+  const chromKey = (isCoarse ? "C:" : "F:") + baseKey;
   if (evalCache && evalCache.has(chromKey)) {
     return evalCache.get(chromKey);
+  }
+  if (isCoarse) {
+    return evaluateChromosomeRasterCoarse(chromosome, parts, config, geoCache, evalCache, chromKey);
   }
 
   const sheetWidth = config.sheetWidth;
@@ -795,6 +1743,11 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
   let maxUsedX = 0;
   let maxUsedY = 0;
   let gravityMomentSum = 0;
+  const nearBuf = [];
+  const nearSubBuf = [];
+  const preTuckSteps = [6.0];
+  const relocTuckSteps = [6.0, 2.0];
+  const relocPolishSteps = [6.0, 2.0, 0.5, 0.25];
 
   for (let sIdx = 0; sIdx < seq.length; sIdx++) {
     const partIdx = seq[sIdx];
@@ -925,10 +1878,11 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
         const seenAnchors = new Set();
         const isSmallOrMedium = part.area < 38000 || Math.max(reqW, reqH) <= 260;
         const isHighFillBoxPanel = !part.isTopper && (geom.fillRatio || 1) >= 0.86;
-        const maxAnchors =
-          hasPlacedConcave || !geom.isAxisAlignedRect
-            ? (isSmallFiller ? 280 : isHighFillBoxPanel ? Math.min(200, Math.max(120, 72 + placedOnSheet.length * 5)) : Math.max(220, 110 + placedOnSheet.length * 5))
-            : Math.min(128, Math.max(64, 48 + placedOnSheet.length * 4));
+        const maxAnchors = isCoarse
+          ? (hasPlacedConcave || !geom.isAxisAlignedRect ? (isSmallFiller ? 44 : 36) : 28)
+          : hasPlacedConcave || !geom.isAxisAlignedRect
+            ? (isSmallFiller ? 150 : isHighFillBoxPanel ? Math.min(112, Math.max(72, 52 + placedOnSheet.length * 3)) : Math.max(128, 78 + placedOnSheet.length * 3))
+            : Math.min(96, Math.max(52, 40 + placedOnSheet.length * 3));
         const pushCand = (ax, ay, limit = maxAnchors) => {
           if (candPoints.length >= limit) return;
           if (ax < -1e-4 || ay < -1e-4 || ax + reqW > usableW + 1e-4 || ay + reqH > usableH + 1e-4) return;
@@ -1009,7 +1963,7 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
           }
 
           // TIER 4 (Adaptive Fine Interior Void Grid for ALL small/medium items inside existing cluster BBox!)
-          if (isSmallOrMedium && sheetMaxX > reqW + 4 && sheetMaxY > reqH + 4 && candPoints.length < interiorLimit) {
+          if (!isCoarse && isSmallOrMedium && sheetMaxX > reqW + 4 && sheetMaxY > reqH + 4 && candPoints.length < interiorLimit) {
             const maxGx = Math.min(sheetMaxX - reqW, usableW - reqW);
             const maxGy = Math.min(sheetMaxY - reqH, usableH - reqH);
             const cols = Math.min(isSmallFiller ? 12 : 9, Math.max(3, Math.floor(maxGx / Math.max(16, reqW * 0.5))));
@@ -1041,59 +1995,56 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
           }
         }
 
+        const seenTucked = new Set();
+        let lastAnchorHit = -1;
+        const pLen = placedOnSheet.length;
+        const doPreTuck = !isCoarse && pLen > 0 && (hasPlacedConcave || !geom.isAxisAlignedRect);
+        const eps = 1e-4;
         for (let c = 0; c < candPoints.length; c++) {
           let cx = candPoints[c].x;
           let cy = candPoints[c].y;
+          const cx1 = cx + eps, cy1 = cy + eps;
+          const cx2 = cx + reqW - eps, cy2 = cy + reqH - eps;
 
           let collides = false;
-          for (let p = 0; p < placedOnSheet.length; p++) {
-            if (polygonsCollide(placedOnSheet[p], cx, cy, reqW, reqH, geom)) {
-              collides = true;
-              break;
+          if (lastAnchorHit >= 0 && lastAnchorHit < pLen) {
+            const lh = placedOnSheet[lastAnchorHit];
+            if (cx2 > lh.x && lh.x + lh.w > cx1 && cy2 > lh.y && lh.y + lh.h > cy1) {
+              if (polygonsCollide(lh, cx, cy, reqW, reqH, geom)) {
+                collides = true;
+              }
+            }
+          }
+          if (!collides) {
+            for (let p = 0; p < pLen; p++) {
+              if (p === lastAnchorHit) continue;
+              const pl = placedOnSheet[p];
+              if (cx2 <= pl.x || pl.x + pl.w <= cx1 || cy2 <= pl.y || pl.y + pl.h <= cy1) continue;
+              if (polygonsCollide(pl, cx, cy, reqW, reqH, geom)) {
+                lastAnchorHit = p;
+                collides = true;
+                break;
+              }
             }
           }
           if (collides) continue;
 
-          // Pre-scoring multi-scale diagonal + orthogonal tuck slide so concave & triangle pieces hug curved/angled edges!
-          if (placedOnSheet.length > 0 && (hasPlacedConcave || !geom.isAxisAlignedRect) && (cx > 2.0 || cy > 2.0)) {
-            const tuckSteps = [5.0, 1.5, 0.5];
-            for (let ts = 0; ts < tuckSteps.length; ts++) {
-              const st = tuckSteps[ts];
-              while (cx - st >= 0 && cy - st >= 0) {
-                const tx = cx - st;
-                const ty = cy - st;
-                let hit = false;
-                for (let p = 0; p < placedOnSheet.length; p++) {
-                  if (polygonsCollide(placedOnSheet[p], tx, ty, reqW, reqH, geom)) { hit = true; break; }
-                }
-                if (hit) break;
-                cx = tx;
-                cy = ty;
-              }
-              while (cx - st >= 0) {
-                const tx = cx - st;
-                let hit = false;
-                for (let p = 0; p < placedOnSheet.length; p++) {
-                  if (polygonsCollide(placedOnSheet[p], tx, cy, reqW, reqH, geom)) { hit = true; break; }
-                }
-                if (hit) break;
-                cx = tx;
-              }
-              while (cy - st >= 0) {
-                const ty = cy - st;
-                let hit = false;
-                for (let p = 0; p < placedOnSheet.length; p++) {
-                  if (polygonsCollide(placedOnSheet[p], cx, ty, reqW, reqH, geom)) { hit = true; break; }
-                }
-                if (hit) break;
-                cy = ty;
-              }
-            }
+          // Pre-scoring exact AABB-jump + fast snap tuck slide (winner receives full multi-scale polish)
+          if (doPreTuck && (cx > 2.0 || cy > 2.0)) {
+            const pKey = Math.round(cx) * 8192 + Math.round(cy);
+            if (seenTucked.has(pKey)) continue;
+            const tucked = fastSlideToGravity(placedOnSheet, cx, cy, reqW, reqH, geom, preTuckSteps, nearBuf, nearSubBuf);
+            cx = tucked[0];
+            cy = tucked[1];
           }
 
-          const growsX = placedOnSheet.length > 0 ? Math.max(0, cx + reqW - sheetMaxX) : 0;
-          const growsY = placedOnSheet.length > 0 ? Math.max(0, cy + reqH - sheetMaxY) : 0;
-          const fitsInsideCluster = placedOnSheet.length > 0 && growsX <= 0.5 && growsY <= 0.5;
+          const tKey = Math.round(cx * 2) * 8192 + Math.round(cy * 2);
+          if (seenTucked.has(tKey)) continue;
+          seenTucked.add(tKey);
+
+          const growsX = pLen > 0 ? Math.max(0, cx + reqW - sheetMaxX) : 0;
+          const growsY = pLen > 0 ? Math.max(0, cy + reqH - sheetMaxY) : 0;
+          const fitsInsideCluster = pLen > 0 && growsX <= 0.5 && growsY <= 0.5;
           const zeroExpansionBonus = fitsInsideCluster
             ? -(part.area * 1.15 + 7600 * compactFirstWeight)
             : (growsX + growsY) * 24.0;
@@ -1138,6 +2089,26 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
 
     if (bestSheetIdx === -1) {
       bestSheetIdx = sheets.length;
+      if (isCoarse && config.maxAllowedSheets && bestSheetIdx + 1 > config.maxAllowedSheets) {
+        return {
+          fitness: 1e12 + (bestSheetIdx + 1) * 1e9,
+          rawFitness: 1e12,
+          sheetsUsed: bestSheetIdx + 1,
+          placements: [],
+          partsAreaMm2: 0,
+          usedWidthMm: sheetWidth,
+          usedHeightMm: sheetHeight,
+          utilizationPercent: 0,
+          compactEfficiencyPercent: 0,
+          contactPerimeterMm: 0,
+          totalSheetAreaUsageRatio: 1,
+          clusterBoundingBoxWasteRatio: 1,
+          clusterBoundingBoxExcessRatio: 10,
+          compactnessPenalty: 10,
+          compactFirstWeightModifier: compactFirstWeight,
+          aborted: true
+        };
+      }
       sheets.push([]);
       bestX = 0;
       bestY = 0;
@@ -1147,54 +2118,16 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
     const placedOnTargetSheet = sheets[bestSheetIdx];
     // Only run outer slide-tuck for non-hole-nested placements
     if (bestNestedParentIdx === -1 && placedOnTargetSheet.length > 0 && (bestX > 0.25 || bestY > 0.25)) {
-      const slideSteps = bestGeom.isAxisAlignedRect ? [4.0, 1.0, 0.25] : [6.0, 2.0, 0.5, 0.25];
-      for (let sweep = 0; sweep < 2; sweep++) {
-        let movedSweep = false;
-        for (let s = 0; s < slideSteps.length; s++) {
-          const stepMm = slideSteps[s];
-          while (bestX - stepMm >= 0 && bestY - stepMm >= 0) {
-            const testX = bestX - stepMm;
-            const testY = bestY - stepMm;
-            let hit = false;
-            for (let p = 0; p < placedOnTargetSheet.length; p++) {
-              if (polygonsCollide(placedOnTargetSheet[p], testX, testY, reqW, reqH, bestGeom)) {
-                hit = true;
-                break;
-              }
-            }
-            if (hit) break;
-            bestX = testX;
-            bestY = testY;
-            movedSweep = true;
-          }
-          while (bestX - stepMm >= 0) {
-            const testX = bestX - stepMm;
-            let hit = false;
-            for (let p = 0; p < placedOnTargetSheet.length; p++) {
-              if (polygonsCollide(placedOnTargetSheet[p], testX, bestY, reqW, reqH, bestGeom)) {
-                hit = true;
-                break;
-              }
-            }
-            if (hit) break;
-            bestX = testX;
-            movedSweep = true;
-          }
-          while (bestY - stepMm >= 0) {
-            const testY = bestY - stepMm;
-            let hit = false;
-            for (let p = 0; p < placedOnTargetSheet.length; p++) {
-              if (polygonsCollide(placedOnTargetSheet[p], bestX, testY, reqW, reqH, bestGeom)) {
-                hit = true;
-                break;
-              }
-            }
-            if (hit) break;
-            bestY = testY;
-            movedSweep = true;
-          }
-        }
-        if (!movedSweep) break;
+      const slideSteps = isCoarse
+        ? [8.0, 2.5]
+        : bestGeom.isAxisAlignedRect ? [4.0, 1.0, 0.25] : [6.0, 2.0, 0.5, 0.25];
+      const maxSweeps = isCoarse ? 1 : 2;
+      for (let sweep = 0; sweep < maxSweeps; sweep++) {
+        const prevX = bestX, prevY = bestY;
+        const tucked = fastSlideToGravity(placedOnTargetSheet, bestX, bestY, reqW, reqH, bestGeom, slideSteps, nearBuf, nearSubBuf);
+        bestX = tucked[0];
+        bestY = tucked[1];
+        if (Math.abs(bestX - prevX) < 1e-4 && Math.abs(bestY - prevY) < 1e-4) break;
       }
       bestContact = computeContactPerimeter(
         placedOnTargetSheet,
@@ -1323,7 +2256,9 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
       const dx = testX - item.x;
       const dy = testY - item.y;
       const kids = kidsMap.get(idx);
-      const family = new Set(kids ? [idx, ...kids] : [idx]);
+      const eps = 1e-4;
+      const tx1 = testX + eps, ty1 = testY + eps;
+      const tx2 = testX + item.w - eps, ty2 = testY + item.h - eps;
       if (kids) {
         for (let c = 0; c < kids.length; c++) {
           const kd = placedOnSheet[kids[c]];
@@ -1333,20 +2268,28 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
         }
       }
       for (let q = 0; q < placedOnSheet.length; q++) {
-        if (family.has(q)) continue;
-        if (polygonsCollide(placedOnSheet[q], testX, testY, item.w, item.h, item.geom)) return false;
+        if (q === idx) continue;
+        if (kids && kids.indexOf(q) !== -1) continue;
+        const pq = placedOnSheet[q];
+        if (tx2 > pq.x && pq.x + pq.w > tx1 && ty2 > pq.y && pq.y + pq.h > ty1) {
+          if (polygonsCollide(pq, testX, testY, item.w, item.h, item.geom)) return false;
+        }
         if (kids) {
           for (let c = 0; c < kids.length; c++) {
             const kd = placedOnSheet[kids[c]];
-            if (polygonsCollide(placedOnSheet[q], kd.x + dx, kd.y + dy, kd.w, kd.h, kd.geom)) return false;
+            const kx = kd.x + dx, ky = kd.y + dy;
+            if (kx + kd.w - eps > pq.x && pq.x + pq.w > kx + eps && ky + kd.h - eps > pq.y && pq.y + pq.h > ky + eps) {
+              if (polygonsCollide(pq, kx, ky, kd.w, kd.h, kd.geom)) return false;
+            }
           }
         }
       }
       return true;
     };
 
-    const compSteps = [8.0, 3.0, 1.0, 0.35];
-    for (let sweep = 0; sweep < 4; sweep++) {
+    const compSteps = isCoarse ? [10.0, 3.0] : [8.0, 3.0, 1.0, 0.35];
+    const compSweeps = isCoarse ? 0 : 3;
+    for (let sweep = 0; sweep < compSweeps; sweep++) {
       let movedAny = false;
       const order = Array.from({ length: placedOnSheet.length }, (_, i) => i)
         .filter((i) => placedOnSheet[i].nestedInParentIdx < 0)
@@ -1423,7 +2366,7 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
 
     const topIdsForReloc = Array.from({ length: placedOnSheet.length }, (_, i) => i)
       .filter((i) => placedOnSheet[i].nestedInParentIdx < 0 && !kidsMap.has(i));
-    if (topIdsForReloc.length >= 4) {
+    if (!isCoarse && topIdsForReloc.length >= 4) {
       const computeSheetBounds = () => {
         let bx = 0, by = 0;
         for (let i = 0; i < placedOnSheet.length; i++) {
@@ -1441,7 +2384,7 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
           return it.x + it.w >= initB.bx * 0.72 || it.y + it.h >= initB.by * 0.72;
         })
         .sort((a, b) => (placedOnSheet[a].w * placedOnSheet[a].h) - (placedOnSheet[b].w * placedOnSheet[b].h))
-        .slice(0, 14);
+        .slice(0, 10);
 
       for (let ri = 0; ri < sortedReloc.length; ri++) {
         const idx = sortedReloc[ri];
@@ -1463,14 +2406,18 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
         let bestEnv = curEnvArea;
         let bestDist = origDist;
 
+        const relocNeighbors = [];
         let otherMaxX = 0, otherMaxY = 0;
         for (let k = 0; k < placedOnSheet.length; k++) {
           if (k === idx) continue;
-          const rx = placedOnSheet[k].x + placedOnSheet[k].w;
-          const ry = placedOnSheet[k].y + placedOnSheet[k].h;
+          const pl = placedOnSheet[k];
+          relocNeighbors.push(pl);
+          const rx = pl.x + pl.w;
+          const ry = pl.y + pl.h;
           if (rx > otherMaxX) otherMaxX = rx;
           if (ry > otherMaxY) otherMaxY = ry;
         }
+        const rnLen = relocNeighbors.length;
 
         for (let ai = 0; ai < relocAngles.length; ai++) {
           const ang = relocAngles[ai];
@@ -1480,54 +2427,80 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
             testGeom = rotateAndNormalizePolygon(partObj.polygon, ang, partSpacing, partObj.holes);
             geoCache.set(cKey, testGeom);
           }
-          const searchMaxX = Math.max(0, Math.min(usableW - testGeom.width, curB.bx - testGeom.width));
-          const searchMaxY = Math.max(0, Math.min(usableH - testGeom.height, curB.by - testGeom.height));
+          const tw = testGeom.width;
+          const th = testGeom.height;
+          const searchMaxX = Math.max(0, Math.min(usableW - tw, curB.bx - tw));
+          const searchMaxY = Math.max(0, Math.min(usableH - th, curB.by - th));
           if (searchMaxX <= 2 && searchMaxY <= 2) continue;
 
           const probes = [];
-          for (let k = 0; k < placedOnSheet.length; k++) {
-            if (k === idx) continue;
-            const pl = placedOnSheet[k];
+          for (let k = 0; k < rnLen; k++) {
+            const pl = relocNeighbors[k];
             if (pl.nestedInParentIdx >= 0) continue;
             if (!pl.isAxisAlignedRect) {
               probes.push({ x: pl.x + 2, y: pl.y + pl.h * 0.55 });
-              probes.push({ x: pl.x + pl.w - testGeom.width - 2, y: pl.y + pl.h * 0.55 });
-              probes.push({ x: pl.x + pl.w * 0.5 - testGeom.width * 0.5, y: pl.y + pl.h - testGeom.height });
+              probes.push({ x: pl.x + pl.w - tw - 2, y: pl.y + pl.h * 0.55 });
+              probes.push({ x: pl.x + pl.w * 0.5 - tw * 0.5, y: pl.y + pl.h - th });
             }
           }
-          const stepX = Math.max(22, Math.min(56, searchMaxX / 9));
-          const stepY = Math.max(22, Math.min(56, searchMaxY / 7));
+          const stepX = Math.max(24, Math.min(60, searchMaxX / 7));
+          const stepY = Math.max(24, Math.min(60, searchMaxY / 6));
           for (let gy = 0; gy <= searchMaxY + 0.1; gy += stepY) {
             for (let gx = 0; gx <= searchMaxX + 0.1; gx += stepX) {
               probes.push({ x: Math.min(searchMaxX, gx), y: Math.min(searchMaxY, gy) });
             }
           }
 
+          const seenReloc = new Set();
+          let lastRelocHit = -1;
+          const epsR = 1e-4;
           for (let pi = 0; pi < probes.length; pi++) {
             const tx = probes[pi].x;
             const ty = probes[pi].y;
             if (tx < 0 || ty < 0 || tx > searchMaxX + 0.1 || ty > searchMaxY + 0.1) continue;
-            if (!canPlaceGeomAt(idx, tx, ty, testGeom)) continue;
-            let fx = tx, fy = ty;
-            for (const st of [6.0, 2.0, 0.5]) {
-              while (fx - st >= 0 && fy - st >= 0 && canPlaceGeomAt(idx, fx - st, fy - st, testGeom)) { fx -= st; fy -= st; }
-              while (fx - st >= 0 && canPlaceGeomAt(idx, fx - st, fy, testGeom)) { fx -= st; }
-              while (fy - st >= 0 && canPlaceGeomAt(idx, fx, fy - st, testGeom)) { fy -= st; }
+            const tx1 = tx + epsR, ty1 = ty + epsR;
+            const tx2 = tx + tw - epsR, ty2 = ty + th - epsR;
+            let blocked = false;
+            if (lastRelocHit >= 0 && lastRelocHit < rnLen) {
+              const lh = relocNeighbors[lastRelocHit];
+              if (tx2 > lh.x && lh.x + lh.w > tx1 && ty2 > lh.y && lh.y + lh.h > ty1) {
+                if (polygonsCollide(lh, tx, ty, tw, th, testGeom)) blocked = true;
+              }
             }
-            const nbx = Math.max(otherMaxX, fx + testGeom.width);
-            const nby = Math.max(otherMaxY, fy + testGeom.height);
+            if (!blocked) {
+              for (let q = 0; q < rnLen; q++) {
+                if (q === lastRelocHit) continue;
+                const rn = relocNeighbors[q];
+                if (tx2 <= rn.x || rn.x + rn.w <= tx1 || ty2 <= rn.y || rn.y + rn.h <= ty1) continue;
+                if (polygonsCollide(rn, tx, ty, tw, th, testGeom)) {
+                  lastRelocHit = q;
+                  blocked = true;
+                  break;
+                }
+              }
+            }
+            if (blocked) continue;
+            const tucked = fastSlideToGravity(relocNeighbors, tx, ty, tw, th, testGeom, relocTuckSteps, nearBuf, nearSubBuf);
+            const fx = tucked[0];
+            const fy = tucked[1];
+            const rKey = Math.round(fx * 2) * 8192 + Math.round(fy * 2);
+            if (seenReloc.has(rKey)) continue;
+            seenReloc.add(rKey);
+            const nbx = Math.max(otherMaxX, fx + tw);
+            const nby = Math.max(otherMaxY, fy + th);
             const env = nbx * nby;
-            const dist = Math.hypot(fx + testGeom.width * 0.5, fy + testGeom.height * 0.5);
+            const dist = Math.hypot(fx + tw * 0.5, fy + th * 0.5);
             if (env < bestEnv - 200 || (env <= bestEnv + 5 && dist < bestDist - 12)) {
               bestEnv = env;
               bestDist = dist;
               bestCand = { x: fx, y: fy, angle: ang, geom: testGeom };
-              if (env < curEnvArea - 6000) break;
+              if (env < curEnvArea - 4000) break;
             }
           }
         }
         if (bestCand) {
-          applyRelocatedItem(idx, bestCand.x, bestCand.y, bestCand.angle, bestCand.geom);
+          const polished = fastSlideToGravity(relocNeighbors, bestCand.x, bestCand.y, bestCand.geom.width, bestCand.geom.height, bestCand.geom, relocPolishSteps, nearBuf, nearSubBuf);
+          applyRelocatedItem(idx, polished[0], polished[1], bestCand.angle, bestCand.geom);
         }
       }
     }
@@ -1610,13 +2583,8 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
                   if (polygonsCollide(dstSheet[q], tx, ty, tg.width, tg.height, tg)) { hit = true; break; }
                 }
                 if (hit) continue;
-                let fx = tx, fy = ty;
-                for (const st of [6.0, 2.0, 0.5]) {
-                  while (fx - st >= 0 && fy - st >= 0 && !dstSheet.some((d) => polygonsCollide(d, fx - st, fy - st, tg.width, tg.height, tg))) { fx -= st; fy -= st; }
-                  while (fx - st >= 0 && !dstSheet.some((d) => polygonsCollide(d, fx - st, fy, tg.width, tg.height, tg))) { fx -= st; }
-                  while (fy - st >= 0 && !dstSheet.some((d) => polygonsCollide(d, fx, fy - st, tg.width, tg.height, tg))) { fy -= st; }
-                }
-                placedTarget = { dstIdx, x: fx, y: fy, angle: ang, geom: tg, parentIdx: -1 };
+                const tucked = fastSlideToGravity(dstSheet, tx, ty, tg.width, tg.height, tg, [6.0, 2.0, 0.5], nearBuf, nearSubBuf);
+                placedTarget = { dstIdx, x: tucked[0], y: tucked[1], angle: ang, geom: tg, parentIdx: -1 };
               }
             }
           }
@@ -1805,8 +2773,20 @@ function mutateChromosome(chrom, mutationRate, allowRotation90, parts) {
         j--;
       }
     } else {
-      const i = Math.floor(Math.random() * n);
-      const j = Math.floor(Math.random() * n);
+      // Pick two parts with distinct phenotype signatures so swap mutations never waste an evaluation
+      let i = Math.floor(Math.random() * n);
+      let j = Math.floor(Math.random() * n);
+      if (parts) {
+        const tagI = parts[chrom.sequence[i]] ? getPartPhenoTag(parts[chrom.sequence[i]]) : "";
+        for (let t = 0; t < 6; t++) {
+          const candJ = Math.floor(Math.random() * n);
+          const tagJ = parts[chrom.sequence[candJ]] ? getPartPhenoTag(parts[chrom.sequence[candJ]]) : "";
+          if (candJ !== i && tagJ !== tagI) {
+            j = candJ;
+            break;
+          }
+        }
+      }
       const tmp = chrom.sequence[i];
       chrom.sequence[i] = chrom.sequence[j];
       chrom.sequence[j] = tmp;
@@ -1814,19 +2794,14 @@ function mutateChromosome(chrom, mutationRate, allowRotation90, parts) {
   }
 
   if (allowRotation90) {
-    const orthoAngles = [0, 90, 180, 270];
-    const diagAngles = [0, 45, 90, 135, 180, 225, 270, 315];
     for (let i = 0; i < n; i++) {
       if (Math.random() < mutationRate * 0.65) {
         const pt = parts && parts[i];
-        const ptFill = pt ? pt.area / Math.max(1, (pt.width || 1) * (pt.height || 1)) : 1;
-        const isSmallConcave =
-          pt &&
-          pt.isTopper &&
-          ptFill < 0.72 &&
-          (pt.area < 4800 || Math.max(pt.width || 0, pt.height || 0) <= 105);
-        const pool = isSmallConcave ? diagAngles : orthoAngles;
-        chrom.rotations[i] = pool[Math.floor(Math.random() * pool.length)];
+        if (!pt) continue;
+        const uniqueAngles = resolveUniqueCandidateAngles(pt, chrom.rotations[i] || 0, true);
+        if (uniqueAngles.length <= 1) continue;
+        // Pick a genuinely distinct orientation rather than re-picking the current angle
+        chrom.rotations[i] = uniqueAngles[1 + Math.floor(Math.random() * (uniqueAngles.length - 1))];
       }
     }
   }
@@ -1897,9 +2872,10 @@ self.onmessage = function(e) {
     let cacheHits = 0;
     let evaluationsCount = 0;
 
+    const isCoarseReq = Boolean(req.coarseMode);
     for (let i = 0; i < batchChroms.length; i++) {
       const ch = batchChroms[i];
-      const chromKey = ch.sequence.join(",") + "|" + ch.rotations.join(",");
+      const chromKey = (isCoarseReq ? "C:" : "F:") + buildCanonicalPhenotypeKey(ch.sequence, ch.rotations, parts, req.allowRotation90);
       if (evalCache.has(chromKey)) {
         cacheHits++;
       } else {
@@ -1919,37 +2895,58 @@ self.onmessage = function(e) {
 
     evaluatedBatch.sort((a, b) => a.fitness - b.fitness);
 
-    // Perform an inline Elite 2-Opt / 90-Deg Hill-Climbing probe on the batch winner
-    if (evaluatedBatch.length > 0 && numParts > 0) {
+    // Targeted Elite 2-Opt Sequence/Orientation Probe (skipped in coarse screening for pure speed;
+    // runs only on full-precision competitive batches!)
+    const refBest = Number(req.globalBestFitness) > 0 && isFinite(Number(req.globalBestFitness))
+      ? Number(req.globalBestFitness)
+      : Infinity;
+    const isCompetitiveBatch =
+      !isCoarseReq &&
+      (req.batchId || 0) < 9000 &&
+      evaluatedBatch.length > 0 &&
+      (refBest === Infinity ? ((req.batchId || 0) % 2 === 1) : evaluatedBatch[0].fitness <= refBest * 1.08);
+    if (isCompetitiveBatch && numParts >= 3) {
       const top = evaluatedBatch[0];
       const probeSeq = top.sequence.slice();
       const probeRots = top.rotations.slice();
       const batchSeed = (req.batchId || 0) + (req.workerId || 0);
-      const idxA = batchSeed % numParts;
-      const idxB = (batchSeed * 3 + 1) % numParts;
-      if (req.allowRotation90) {
-        probeRots[idxA] = (probeRots[idxA] + 90) % 360;
-        if (idxB !== idxA) probeRots[idxB] = (probeRots[idxB] + 180) % 360;
+      let swapped = false;
+      for (let t = 0; t < Math.min(numParts - 1, 6); t++) {
+        const swapPos = (batchSeed + t) % (numParts - 1);
+        const pA = parts[probeSeq[swapPos]];
+        const pB = parts[probeSeq[swapPos + 1]];
+        if (pA && pB && getPartPhenoTag(pA) !== getPartPhenoTag(pB)) {
+          const tmp = probeSeq[swapPos];
+          probeSeq[swapPos] = probeSeq[swapPos + 1];
+          probeSeq[swapPos + 1] = tmp;
+          swapped = true;
+          break;
+        }
       }
-      if (numParts >= 3 && batchSeed % 2 === 1) {
-        const swapPos = batchSeed % (numParts - 1);
-        const tmp = probeSeq[swapPos];
-        probeSeq[swapPos] = probeSeq[swapPos + 1];
-        probeSeq[swapPos + 1] = tmp;
+      if (!swapped && req.allowRotation90) {
+        const idxA = batchSeed % numParts;
+        const ptA = parts[idxA];
+        if (ptA) {
+          const uAngles = resolveUniqueCandidateAngles(ptA, probeRots[idxA] || 0, true);
+          if (uAngles.length > 1) probeRots[idxA] = uAngles[1];
+        }
       }
       const probeChrom = { sequence: probeSeq, rotations: probeRots };
-      const probeKey = probeSeq.join(",") + "|" + probeRots.join(",");
-      if (evalCache.has(probeKey)) cacheHits++;
-      else evaluationsCount++;
-      const probeEval = evaluateChromosomeNFP(probeChrom, parts, req, geoCache, evalCache);
-      if (probeEval.fitness < top.fitness) {
-        evaluatedBatch.unshift({
-          sequence: probeSeq,
-          rotations: probeRots,
-          fitness: probeEval.fitness,
-          evaluation: probeEval
-        });
-        batchBestEval = probeEval;
+      const probeKey = "F:" + buildCanonicalPhenotypeKey(probeSeq, probeRots, parts, req.allowRotation90);
+      if (!evalCache.has(probeKey)) {
+        evaluationsCount++;
+        const probeEval = evaluateChromosomeNFP(probeChrom, parts, req, geoCache, evalCache);
+        if (probeEval.fitness < top.fitness) {
+          evaluatedBatch.unshift({
+            sequence: probeSeq,
+            rotations: probeRots,
+            fitness: probeEval.fitness,
+            evaluation: probeEval
+          });
+          batchBestEval = probeEval;
+        }
+      } else {
+        cacheHits++;
       }
     }
 
@@ -2017,46 +3014,62 @@ self.onmessage = function(e) {
   let globalBestEval = null;
   let prevBestFitness = Infinity;
   let stagnantGens = 0;
+  const coarseReq = Object.assign({}, req, { coarseMode: true });
+  const bestUniqueElites = [];
+  const bestUniqueKeys = new Set();
+  const trackElite = (ind) => {
+    if (!ind || !ind.evaluation || ind.evaluation.aborted) return;
+    const k = buildCanonicalPhenotypeKey(ind.sequence, ind.rotations, parts, req.allowRotation90);
+    if (bestUniqueKeys.has(k)) return;
+    bestUniqueKeys.add(k);
+    bestUniqueElites.push({ sequence: ind.sequence.slice(), rotations: ind.rotations.slice(), fitness: ind.fitness });
+    bestUniqueElites.sort((a, b) => a.fitness - b.fitness);
+    if (bestUniqueElites.length > 6) bestUniqueElites.length = 6;
+  };
 
   for (let gen = 0; gen < generations; gen++) {
     for (let i = 0; i < population.length; i++) {
       const indiv = population[i];
       if (!indiv.evaluation) {
-        indiv.evaluation = evaluateChromosomeNFP(indiv, parts, req, geoCache, evalCache);
+        indiv.evaluation = evaluateChromosomeNFP(indiv, parts, coarseReq, geoCache, evalCache);
         indiv.fitness = indiv.evaluation.fitness;
       }
-      if (!globalBestEval || indiv.evaluation.fitness < globalBestEval.fitness) {
+      if (!indiv.evaluation.aborted && (!globalBestEval || indiv.evaluation.fitness < globalBestEval.fitness)) {
         globalBestEval = indiv.evaluation;
+        coarseReq.maxAllowedSheets = indiv.evaluation.sheetsUsed;
       }
     }
 
     population.sort((a, b) => a.fitness - b.fitness);
+    for (let i = 0; i < Math.min(3, population.length); i++) trackElite(population[i]);
 
-    // Elite Local Search Hill-Climbing Probe: flip 90-deg orientation or swap adjacent sequence genes on the elite winner
-    if (numParts > 0) {
+    // Targeted Elite Local Search Hill-Climbing Probe (in fast coarseMode)
+    if (numParts >= 3) {
       const elite = population[0];
       const probeSeq = elite.sequence.slice();
       const probeRots = elite.rotations.slice();
-      const idxA = (gen + req.workerId) % numParts;
-      const idxB = (gen * 3 + req.workerId + 1) % numParts;
-      if (req.allowRotation90) {
-        probeRots[idxA] = (probeRots[idxA] + 90) % 180;
-        if (idxB !== idxA) probeRots[idxB] = (probeRots[idxB] + 90) % 180;
-      }
-      if (numParts >= 3 && gen % 2 === 1) {
-        const swapPos = (gen + req.workerId) % (numParts - 1);
-        const tmp = probeSeq[swapPos];
-        probeSeq[swapPos] = probeSeq[swapPos + 1];
-        probeSeq[swapPos + 1] = tmp;
+      const seedOffset = gen + req.workerId;
+      for (let t = 0; t < Math.min(numParts - 1, 5); t++) {
+        const swapPos = (seedOffset + t) % (numParts - 1);
+        const pA = parts[probeSeq[swapPos]];
+        const pB = parts[probeSeq[swapPos + 1]];
+        if (pA && pB && getPartPhenoTag(pA) !== getPartPhenoTag(pB)) {
+          const tmp = probeSeq[swapPos];
+          probeSeq[swapPos] = probeSeq[swapPos + 1];
+          probeSeq[swapPos + 1] = tmp;
+          break;
+        }
       }
       const probeChrom = { sequence: probeSeq, rotations: probeRots };
-      const probeEval = evaluateChromosomeNFP(probeChrom, parts, req, geoCache, evalCache);
+      const probeEval = evaluateChromosomeNFP(probeChrom, parts, coarseReq, geoCache, evalCache);
       if (probeEval.fitness < elite.fitness) {
         probeChrom.evaluation = probeEval;
         probeChrom.fitness = probeEval.fitness;
         population[0] = probeChrom;
-        if (probeEval.fitness < globalBestEval.fitness) {
+        trackElite(probeChrom);
+        if (!probeEval.aborted && probeEval.fitness < globalBestEval.fitness) {
           globalBestEval = probeEval;
+          coarseReq.maxAllowedSheets = probeEval.sheetsUsed;
         }
       }
     }
@@ -2104,8 +3117,8 @@ self.onmessage = function(e) {
     // Early termination when convergence reaches near-optimal compact packing or stagnates
     if (
       gen === generations - 1 ||
-      (gen >= 1 && globalBestEval.compactEfficiencyPercent >= 96.5) ||
-      (gen >= 2 && stagnantGens >= 2)
+      (gen >= 1 && globalBestEval.sheetsUsed === 1 && globalBestEval.compactEfficiencyPercent >= 93.5) ||
+      (gen >= 1 && stagnantGens >= 2)
     ) {
       break;
     }
@@ -2116,6 +3129,11 @@ self.onmessage = function(e) {
     const nextGen = [population[0]];
     if (population.length > 1) nextGen.push(population[1]);
 
+    const seenPheno = new Set();
+    for (let i = 0; i < nextGen.length; i++) {
+      seenPheno.add(buildCanonicalPhenotypeKey(nextGen[i].sequence, nextGen[i].rotations, parts, req.allowRotation90));
+    }
+
     const selectTournamentParent = () => {
       let bestIdx = Math.floor(Math.random() * population.length);
       for (let t = 0; t < 2; t++) {
@@ -2125,11 +3143,17 @@ self.onmessage = function(e) {
       return population[bestIdx];
     };
 
-    while (nextGen.length < popSize) {
+    let attempts = 0;
+    const maxAttempts = popSize * 6;
+    while (nextGen.length < popSize && attempts < maxAttempts) {
+      attempts++;
       const p1 = selectTournamentParent();
       const p2 = selectTournamentParent();
       const child = crossoverChromosomes(p1, p2, numParts);
       mutateChromosome(child, dynamicMutationRate, req.allowRotation90, parts);
+      const pKey = buildCanonicalPhenotypeKey(child.sequence, child.rotations, parts, req.allowRotation90);
+      if (seenPheno.has(pKey) || evalCache.has("C:" + pKey)) continue;
+      seenPheno.add(pKey);
       nextGen.push(child);
     }
 
@@ -2137,10 +3161,24 @@ self.onmessage = function(e) {
     for (let i = 0; i < nextGen.length; i++) population.push(nextGen[i]);
   }
 
+  // Stage 2: Full-precision NFP polish on the top-3 unique elites discovered during coarse evolution
+  const fullReq = Object.assign({}, req, { coarseMode: false });
+  let polishedBest = null;
+  const polishCount = Math.min(3, bestUniqueElites.length);
+  for (let i = 0; i < polishCount; i++) {
+    const evFull = evaluateChromosomeNFP(bestUniqueElites[i], parts, fullReq, geoCache, evalCache);
+    if (evFull && evFull.placements && evFull.placements.length > 0 && (!polishedBest || evFull.fitness < polishedBest.fitness)) {
+      polishedBest = evFull;
+    }
+  }
+  if (!polishedBest && population.length > 0) {
+    polishedBest = evaluateChromosomeNFP(population[0], parts, fullReq, geoCache, evalCache);
+  }
+
   self.postMessage({
     type: "COMPLETE",
     workerId: req.workerId,
-    evaluation: globalBestEval
+    evaluation: polishedBest || globalBestEval
   });
 };
 `;
@@ -2377,6 +3415,9 @@ export class NestingWorkerBatchPool {
               populationSize: task.chromosomes.length,
               generations: task.generation,
               mutationRate: task.mutationRate,
+              globalBestFitness: task.globalBestFitness,
+              coarseMode: task.coarseMode,
+              maxAllowedSheets: task.maxAllowedSheets,
               seedChromosomes: task.chromosomes,
             };
 

@@ -2101,9 +2101,11 @@ export class AxisLab_EvolutionaryNesting {
       ? Math.max(2, Math.min(3, detectedCores))
       : Math.max(2, Math.min(6, detectedCores));
 
-    const generations = config.fastNesting ? 3 : config.prioritizeCompactness ? 6 : 5;
-    const batchSize = config.fastNesting ? 3 : 4;
-    const batchesPerWave = Math.max(workerCount, workerCount * 2);
+    const numParts = serializableParts.length;
+    const allowRot90 = config.allowRotation90 ?? true;
+    const generations = config.fastNesting ? 2 : config.prioritizeCompactness ? 4 : 3;
+    const batchSize = config.fastNesting ? 2 : numParts <= 12 ? 2 : 3;
+    const batchesPerWave = Math.max(2, workerCount);
     const populationPerWorker = Math.round((batchesPerWave * batchSize) / Math.max(1, workerCount));
 
     const sheetWidth = config.sheetWidth || HARDCODED_NESTING_CONFIG.sheetWidth;
@@ -2115,16 +2117,103 @@ export class AxisLab_EvolutionaryNesting {
       Number(config.compactFirstWeightModifier) || (config.prioritizeCompactness ? 2.85 : 2.15)
     );
 
-    const sessionKey = `${sheetWidth}x${sheetHeight}_s${partSpacing}_m${sheetMargin}_n${serializableParts.length}_${serializableParts
+    const sessionKey = `${sheetWidth}x${sheetHeight}_s${partSpacing}_m${sheetMargin}_n${numParts}_${serializableParts
       .slice(0, 12)
       .map((p) => `${p.id}:${Math.round(p.width)}x${Math.round(p.height)}`)
       .join('|')}`;
 
-    const candidateRotationsByPart = serializableParts.map(() => {
-      if (config.allowRotation90 ?? true) {
-        return [0, 90, 180, 270];
+    const buildRotSig = (part: SerializableNestPart, angleDeg: number): string | null => {
+      const poly = part.polygon;
+      if (!poly || poly.length < 3 || poly.length > 96) return null;
+      const rad = (angleDeg * Math.PI) / 180;
+      const cosA = Math.cos(rad);
+      const sinA = Math.sin(rad);
+      let len = poly.length;
+      if (len > 3 && Math.hypot(poly[0].x - poly[len - 1].x, poly[0].y - poly[len - 1].y) < 1e-3) {
+        len--;
       }
-      return [0];
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      const xs = new Float64Array(len);
+      const ys = new Float64Array(len);
+      for (let i = 0; i < len; i++) {
+        const rx = poly[i].x * cosA - poly[i].y * sinA;
+        const ry = poly[i].x * sinA + poly[i].y * cosA;
+        xs[i] = rx;
+        ys[i] = ry;
+        if (rx < minX) minX = rx;
+        if (ry < minY) minY = ry;
+        if (rx > maxX) maxX = rx;
+        if (ry > maxY) maxY = ry;
+      }
+      const w = Math.round((maxX - minX) * 2);
+      const h = Math.round((maxY - minY) * 2);
+      const pts = new Array<number>(len);
+      for (let i = 0; i < len; i++) {
+        pts[i] = Math.round((xs[i] - minX) * 2) * 16384 + Math.round((ys[i] - minY) * 2);
+      }
+      pts.sort((a, b) => a - b);
+      let holeSig = '';
+      if (part.holes && part.holes.length > 0) {
+        const hParts: string[] = [];
+        for (const hp of part.holes) {
+          if (!hp || hp.length < 3) continue;
+          let hMinX = Infinity, hMinY = Infinity, hMaxX = -Infinity, hMaxY = -Infinity;
+          for (const pt of hp) {
+            const hx = pt.x * cosA - pt.y * sinA - minX;
+            const hy = pt.x * sinA + pt.y * cosA - minY;
+            if (hx < hMinX) hMinX = hx;
+            if (hy < hMinY) hMinY = hy;
+            if (hx > hMaxX) hMaxX = hx;
+            if (hy > hMaxY) hMaxY = hy;
+          }
+          hParts.push(`${Math.round(hMinX * 2)}:${Math.round(hMinY * 2)}:${Math.round(hMaxX * 2)}:${Math.round(hMaxY * 2)}`);
+        }
+        hParts.sort();
+        holeSig = '|' + hParts.join(',');
+      }
+      return `${w}x${h}:${pts.join(',')}${holeSig}`;
+    };
+
+    const partPhenoTags: string[] = new Array(numParts);
+    const canonicalAngleMaps: Array<Map<number, number>> = new Array(numParts);
+    const candidateRotationsByPart: number[][] = serializableParts.map((part, idx) => {
+      partPhenoTags[idx] = `${part.signature || part.id}:${Math.round(part.width * 2)}x${Math.round(part.height * 2)}:${Math.round(part.area)}:${part.holes?.length || 0}`;
+      const cmap = new Map<number, number>();
+      canonicalAngleMaps[idx] = cmap;
+      if (!allowRot90) {
+        cmap.set(0, 0);
+        return [0];
+      }
+      const isRect = part.polygon && part.polygon.length === 4;
+      if (isRect) {
+        if (Math.abs(part.width - part.height) < 0.15) {
+          [0, 90, 180, 270].forEach((a) => cmap.set(a, 0));
+          return [0];
+        }
+        cmap.set(0, 0); cmap.set(180, 0);
+        cmap.set(90, 90); cmap.set(270, 90);
+        return [0, 90];
+      }
+      const ptFill = part.area / Math.max(1, (part.width || 1) * (part.height || 1));
+      const isSmallConcave =
+        Boolean(part.isTopper) && ptFill < 0.72 && (part.area < 4800 || Math.max(part.width || 0, part.height || 0) <= 105);
+      const pool = isSmallConcave ? [0, 45, 90, 135, 180, 225, 270, 315] : [0, 90, 180, 270];
+      const sigToMin = new Map<string, number>();
+      const uniq: number[] = [];
+      for (const a of pool) {
+        const sig = buildRotSig(part, a);
+        if (sig === null) {
+          cmap.set(a, a);
+          uniq.push(a);
+        } else if (sigToMin.has(sig)) {
+          cmap.set(a, sigToMin.get(sig)!);
+        } else {
+          sigToMin.set(sig, a);
+          cmap.set(a, a);
+          uniq.push(a);
+        }
+      }
+      return uniq.length > 0 ? uniq : [0];
     });
 
     const cloneChromosome = (c: { sequence: number[]; rotations: number[] }) => ({
@@ -2182,12 +2271,20 @@ export class AxisLab_EvolutionaryNesting {
       };
       if (len > 1 && rand() < mutRate) {
         const i = Math.floor(rand() * len);
-        const j = Math.floor(rand() * len);
+        let j = Math.floor(rand() * len);
+        const tagI = partPhenoTags[next.sequence[i]];
+        for (let t = 0; t < 6; t++) {
+          const candJ = Math.floor(rand() * len);
+          if (candJ !== i && partPhenoTags[next.sequence[candJ]] !== tagI) {
+            j = candJ;
+            break;
+          }
+        }
         const tmp = next.sequence[i];
         next.sequence[i] = next.sequence[j];
         next.sequence[j] = tmp;
       }
-      if (len > 3 && rand() < mutRate * 0.65) {
+      if (len > 3 && rand() < mutRate * 0.6) {
         const a = Math.floor(rand() * (len - 1));
         const b = Math.min(len - 1, a + 1 + Math.floor(rand() * Math.min(4, len - a - 1)));
         let l = a;
@@ -2201,47 +2298,94 @@ export class AxisLab_EvolutionaryNesting {
         }
       }
       for (let idx = 0; idx < len; idx++) {
-        if (rand() < mutRate * 0.55) {
+        if (rand() < mutRate * 0.5) {
           const candidates = candidateRotationsByPart[idx];
           if (candidates && candidates.length > 1) {
-            next.rotations[idx] = candidates[Math.floor(rand() * candidates.length)];
+            const curCanon = canonicalAngleMaps[idx]?.get(((Math.round((next.rotations[idx] || 0) / 45) * 45) % 360 + 360) % 360);
+            let picked = candidates[Math.floor(rand() * candidates.length)];
+            if (picked === curCanon) {
+              picked = candidates[(candidates.indexOf(curCanon) + 1) % candidates.length];
+            }
+            next.rotations[idx] = picked;
           }
         }
       }
       return next;
     };
 
+    const seenWaveChromKeys = new Set<string>();
+    const makeChromKey = (c: { sequence: number[]; rotations: number[] }) => {
+      const partsOut = new Array<string>(c.sequence.length);
+      for (let i = 0; i < c.sequence.length; i++) {
+        const idx = c.sequence[i];
+        const rawA = allowRot90 ? ((Math.round((c.rotations[idx] || 0) / 45) * 45) % 360 + 360) % 360 : 0;
+        const canonA = canonicalAngleMaps[idx]?.get(rawA) ?? rawA;
+        partsOut[i] = `${partPhenoTags[idx]}@${canonA}`;
+      }
+      return partsOut.join(',');
+    };
+
     const buildWaveBatchTasks = (
       genIndex: number,
-      elitePool: Array<{ sequence: number[]; rotations: number[] }>
+      elitePool: Array<{ sequence: number[]; rotations: number[] }>,
+      globalBestFitness?: number,
+      coarseMode = true,
+      maxAllowedSheets?: number
     ): NestingWorkerBatchTask[] => {
       const totalChromosomesInWave = batchesPerWave * batchSize;
       const waveChromosomes: Array<{ sequence: number[]; rotations: number[] }> = [];
 
+      const pushUniqueChrom = (cand: { sequence: number[]; rotations: number[] }): boolean => {
+        const key = makeChromKey(cand);
+        if (seenWaveChromKeys.has(key)) return false;
+        seenWaveChromKeys.add(key);
+        waveChromosomes.push(cand);
+        return true;
+      };
+
+      const pickRankedParent = (pool: Array<{ sequence: number[]; rotations: number[] }>, seedVal: number) => {
+        let s = (seedVal >>> 0) || 13;
+        const rnd = () => {
+          s = (s * 1664525 + 1013904223) >>> 0;
+          return s / 4294967296;
+        };
+        let bestIdx = Math.floor(rnd() * pool.length);
+        for (let t = 0; t < 2; t++) {
+          const candIdx = Math.floor(rnd() * pool.length);
+          if (candIdx < bestIdx) bestIdx = candIdx;
+        }
+        return pool[bestIdx];
+      };
+
       for (let i = 0; i < totalChromosomesInWave; i++) {
         if (genIndex === 0 && i < seedChromosomes.length) {
-          waveChromosomes.push(cloneChromosome(seedChromosomes[i]));
-        } else if (i < Math.min(3, elitePool.length)) {
-          // Preserve unmutated top elites & apply lightweight local variations
-          const baseElite = elitePool[i % elitePool.length];
-          waveChromosomes.push(
-            i === 0
-              ? cloneChromosome(baseElite)
-              : mutateChromosome(baseElite, 0.22, (genIndex + 1) * 911 + i * 131)
-          );
+          pushUniqueChrom(cloneChromosome(seedChromosomes[i]));
+        } else if (i < Math.min(2, elitePool.length)) {
+          const baseElite = elitePool[i];
+          let added = false;
+          for (let retry = 0; retry < 5 && !added; retry++) {
+            const cand =
+              i === 0 && retry === 0
+                ? cloneChromosome(baseElite)
+                : mutateChromosome(baseElite, Math.min(0.65, 0.24 + retry * 0.12), (genIndex + 1) * 911 + i * 131 + retry * 37);
+            added = pushUniqueChrom(cand);
+          }
         } else if (elitePool.length >= 2) {
-          const pA = elitePool[i % elitePool.length];
-          const pB = elitePool[(i * 3 + 1) % elitePool.length];
-          const child = crossoverChromosomesOX1(pA, pB, (genIndex + 1) * 1999 + i * 313);
-          const adaptiveMutation = Math.min(0.55, 0.22 + (i % 4) * 0.08 + genIndex * 0.03);
-          waveChromosomes.push(
-            mutateChromosome(child, adaptiveMutation, (genIndex + 1) * 3571 + i * 521)
-          );
+          const pA = pickRankedParent(elitePool, (genIndex + 1) * 1237 + i * 197);
+          const pB = pickRankedParent(elitePool, (genIndex + 1) * 2411 + i * 383);
+          const adaptiveMutation = Math.min(0.6, 0.24 + (i % 3) * 0.08 + genIndex * 0.04);
+          let added = false;
+          for (let retry = 0; retry < 5 && !added; retry++) {
+            const child = crossoverChromosomesOX1(pA, pB, (genIndex + 1) * 1999 + i * 313 + retry * 71);
+            const mutated = mutateChromosome(child, Math.min(0.8, adaptiveMutation + retry * 0.12), (genIndex + 1) * 3571 + i * 521 + retry * 97);
+            added = pushUniqueChrom(mutated);
+          }
         } else {
           const fallbackBase = seedChromosomes[i % seedChromosomes.length];
-          waveChromosomes.push(
-            mutateChromosome(fallbackBase, 0.35, (genIndex + 1) * 4219 + i * 733)
-          );
+          for (let retry = 0; retry < 5; retry++) {
+            const mutated = mutateChromosome(fallbackBase, Math.min(0.8, 0.35 + retry * 0.12), (genIndex + 1) * 4219 + i * 733 + retry * 89);
+            if (pushUniqueChrom(mutated)) break;
+          }
         }
       }
 
@@ -2259,10 +2403,13 @@ export class AxisLab_EvolutionaryNesting {
           sheetHeight,
           partSpacing,
           sheetMargin,
-          allowRotation90: config.allowRotation90 ?? true,
+          allowRotation90: allowRot90,
           prioritizeCompactness: Boolean(config.prioritizeCompactness ?? true),
           compactFirstWeightModifier,
-          mutationRate: Math.min(0.45, 0.18 + b * 0.03 + genIndex * 0.02),
+          mutationRate: Math.min(0.45, 0.2 + b * 0.03 + genIndex * 0.02),
+          globalBestFitness,
+          coarseMode,
+          maxAllowedSheets,
           chromosomes: slice,
         });
       }
@@ -2271,6 +2418,7 @@ export class AxisLab_EvolutionaryNesting {
 
     let bestEfficiencySoFar = 0;
     let bestUtilizationSoFar = 0;
+    let bestSheetsUsedSoFar = Infinity;
     const generationConvergenceByGen = new Map<number, EvolutionaryGenerationConvergenceStat>();
 
     let totalBatchesDispatched = 0;
@@ -2280,11 +2428,30 @@ export class AxisLab_EvolutionaryNesting {
     const batchPool = NestingWorkerBatchPool.getSharedPool(workerCount);
     let baselineResult!: ReturnType<typeof performAutoNesting<T>>;
     const allBatchWinners: WorkerNestEvaluation[] = [];
+    const allCoarseElites: Array<{
+      sequence: number[];
+      rotations: number[];
+      fitness: number;
+      key: string;
+    }> = [];
+    const seenCoarseEliteKeys = new Set<string>();
+    const trackCoarseElite = (ec: { sequence: number[]; rotations: number[]; fitness: number }) => {
+      if (!ec || !ec.sequence || !Number.isFinite(ec.fitness) || ec.fitness >= 1e11) return;
+      const key = makeChromKey(ec);
+      if (seenCoarseEliteKeys.has(key)) return;
+      seenCoarseEliteKeys.add(key);
+      allCoarseElites.push({
+        sequence: ec.sequence.slice(),
+        rotations: ec.rotations.slice(),
+        fitness: ec.fitness,
+        key,
+      });
+    };
 
     let currentEliteChromosomes = seedChromosomes.slice(0, Math.max(4, batchesPerWave));
 
-    // Dispatch Generation 1 Wave to the Web Worker Batch Pool FIRST so workers crunch in parallel with the main-thread baseline
-    const wave1Tasks = buildWaveBatchTasks(0, currentEliteChromosomes);
+    // Dispatch Generation 1 Wave in FAST coarse screening mode so workers crunch in parallel with the main-thread baseline
+    const wave1Tasks = buildWaveBatchTasks(0, currentEliteChromosomes, undefined, true, undefined);
     totalBatchesDispatched += wave1Tasks.length;
 
     const emitWaveBatchProgress = (
@@ -2296,13 +2463,23 @@ export class AxisLab_EvolutionaryNesting {
       totalChromosomesEvaluated += Number(batchRes.evaluationsCount) || 0;
       totalNfpCacheHits += Number(batchRes.cacheHits) || 0;
 
-      if (batchRes.evaluation) {
-        allBatchWinners.push(batchRes.evaluation);
+      if (batchRes.evaluation && !(batchRes.evaluation as { aborted?: boolean }).aborted) {
+        if (batchRes.evaluation.placements.length > 0) {
+          allBatchWinners.push(batchRes.evaluation);
+        }
+        if (batchRes.evaluation.sheetsUsed > 0 && batchRes.evaluation.sheetsUsed < bestSheetsUsedSoFar) {
+          bestSheetsUsedSoFar = batchRes.evaluation.sheetsUsed;
+        }
         if (batchRes.evaluation.compactEfficiencyPercent > bestEfficiencySoFar) {
           bestEfficiencySoFar = batchRes.evaluation.compactEfficiencyPercent;
         }
         if (batchRes.evaluation.utilizationPercent > bestUtilizationSoFar) {
           bestUtilizationSoFar = batchRes.evaluation.utilizationPercent;
+        }
+      }
+      if (batchRes.eliteChromosomes && batchRes.eliteChromosomes.length > 0) {
+        for (const ec of batchRes.eliteChromosomes) {
+          trackCoarseElite(ec);
         }
       }
 
@@ -2382,7 +2559,14 @@ export class AxisLab_EvolutionaryNesting {
       throw new DOMException('Evolutionary nesting aborted by user', 'AbortError');
     }
 
-    // Cross-batch genetic migration across subsequent evolutionary waves
+    // Cross-batch genetic migration across subsequent evolutionary waves (with stagnation early-exit)
+    let executedGenerations = 1;
+    let bestWaveFitnessCost = lastWaveResults.reduce(
+      (minCost, r) => (r && r.evaluation && r.bestFitness < minCost ? r.bestFitness : minCost),
+      Infinity
+    );
+    let stagnantWaves = 0;
+
     for (let genIndex = 1; genIndex < generations; genIndex++) {
       if (abortSignal?.aborted) {
         throw new DOMException('Evolutionary nesting aborted by user', 'AbortError');
@@ -2407,8 +2591,23 @@ export class AxisLab_EvolutionaryNesting {
         }
       }
 
-      const waveTasks = buildWaveBatchTasks(genIndex, currentEliteChromosomes);
+      if (bestEfficiencySoFar >= 92.5 && allBatchWinners.some((w) => w.sheetsUsed === 1 && w.compactEfficiencyPercent >= 92.5)) {
+        break;
+      }
+
+      const prevBestEff = bestEfficiencySoFar;
+      const prevBestCost = bestWaveFitnessCost;
+
+      const waveTasks = buildWaveBatchTasks(
+        genIndex,
+        currentEliteChromosomes,
+        isFinite(bestWaveFitnessCost) ? bestWaveFitnessCost : undefined,
+        true,
+        isFinite(bestSheetsUsedSoFar) ? bestSheetsUsedSoFar : undefined
+      );
+      if (waveTasks.length === 0) break;
       totalBatchesDispatched += waveTasks.length;
+      executedGenerations++;
 
       lastWaveResults = await batchPool.executeBatchWave(
         waveTasks,
@@ -2417,11 +2616,94 @@ export class AxisLab_EvolutionaryNesting {
         },
         abortSignal
       );
+
+      for (const r of lastWaveResults) {
+        if (r && r.evaluation && r.bestFitness < bestWaveFitnessCost) {
+          bestWaveFitnessCost = r.bestFitness;
+        }
+      }
+
+      const improvedCost = prevBestCost === Infinity || prevBestCost - bestWaveFitnessCost > 1.0;
+      const improvedEff = bestEfficiencySoFar - prevBestEff > 0.1;
+      if (improvedCost || improvedEff) {
+        stagnantWaves = 0;
+      } else {
+        stagnantWaves++;
+        if (stagnantWaves >= 2 || (stagnantWaves >= 1 && genIndex >= 2)) break;
+      }
     }
 
-    const evaluatedWinners = allBatchWinners.filter(
-      (ev): ev is WorkerNestEvaluation => ev !== null && ev.placements.length > 0
-    );
+    // Stage 2: Parallel Full-Precision NFP Polish Wave on top distinct elites discovered during coarse screening
+    // (1 chromosome per worker core -> single parallel batch latency with 100% full precision & zero overlaps)
+    allCoarseElites.sort((a, b) => a.fitness - b.fitness);
+    const polishCount = Math.min(Math.max(3, workerCount), 6);
+    const polishCandidates: Array<{ sequence: number[]; rotations: number[] }> = [];
+    const polishKeys = new Set<string>();
+    const addPolish = (c: { sequence: number[]; rotations: number[] }) => {
+      if (polishCandidates.length >= polishCount) return;
+      const k = makeChromKey(c);
+      if (polishKeys.has(k)) return;
+      polishKeys.add(k);
+      polishCandidates.push(c);
+    };
+    const coarseCap = Math.max(2, polishCount - 2);
+    for (const el of allCoarseElites) {
+      if (polishCandidates.length >= coarseCap) break;
+      addPolish(el);
+    }
+    // Safety net: reserve up to 2 slots for top deterministic heuristic seeds (high diversity)
+    for (let s = 0; s < seedChromosomes.length && polishCandidates.length < polishCount; s++) {
+      addPolish(seedChromosomes[s]);
+    }
+    for (const el of allCoarseElites) {
+      if (polishCandidates.length >= polishCount) break;
+      addPolish(el);
+    }
+    const polishedWinners: WorkerNestEvaluation[] = [];
+    if (polishCandidates.length > 0 && !abortSignal?.aborted) {
+      const polishTasks: NestingWorkerBatchTask[] = polishCandidates.map((el, idx) => ({
+        batchId: 9000 + idx + 1,
+        sessionKey,
+        generation: executedGenerations,
+        totalGenerations: generations,
+        parts: serializableParts,
+        sheetWidth,
+        sheetHeight,
+        partSpacing,
+        sheetMargin,
+        allowRotation90: allowRot90,
+        prioritizeCompactness: Boolean(config.prioritizeCompactness ?? true),
+        compactFirstWeightModifier,
+        mutationRate: 0.0,
+        globalBestFitness: isFinite(bestWaveFitnessCost) ? bestWaveFitnessCost : undefined,
+        coarseMode: false,
+        chromosomes: [{ sequence: el.sequence, rotations: el.rotations }],
+      }));
+      totalBatchesDispatched += polishTasks.length;
+      const polishResults = await batchPool.executeBatchWave(
+        polishTasks,
+        (batchRes) => {
+          totalChromosomesEvaluated += Number(batchRes.evaluationsCount) || 0;
+          totalNfpCacheHits += Number(batchRes.cacheHits) || 0;
+          if (batchRes.evaluation && batchRes.evaluation.placements.length > 0) {
+            polishedWinners.push(batchRes.evaluation);
+          }
+        },
+        abortSignal
+      );
+      for (const pr of polishResults) {
+        if (pr && pr.evaluation && pr.evaluation.placements.length > 0 && !polishedWinners.includes(pr.evaluation)) {
+          polishedWinners.push(pr.evaluation);
+        }
+      }
+    }
+
+    const evaluatedWinners =
+      polishedWinners.length > 0
+        ? polishedWinners
+        : allBatchWinners.filter(
+            (ev): ev is WorkerNestEvaluation => ev !== null && ev.placements.length > 0
+          );
 
     if (evaluatedWinners.length === 0) {
       return baselineResult;
@@ -2447,7 +2729,7 @@ export class AxisLab_EvolutionaryNesting {
     const eliteWinner = validEvaluations[0];
 
     // Step E: Self-Learning Heuristic Memory Update (`nesting_memory.json`)
-    const totalGensEvaluated = Math.max(totalBatchesDispatched, workerCount * generations);
+    const totalGensEvaluated = Math.max(totalBatchesDispatched, workerCount * executedGenerations);
     const updatedMemory = HeuristicMemoryManager.recordWinningEvolution(
       serializableParts,
       eliteWinner,
