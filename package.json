@@ -5,10 +5,14 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
-    "build": "NODE_ENV=production vite build",
+    "build": "vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "clean": "node -e \"const fs=require('fs');['dist','server.js'].forEach(p=>fs.rmSync(p,{recursive:true,force:true}))\"",
+    "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "qa": "tsx scripts/run-qa.ts",
+    "test:regression": "tsx scripts/regression-suite.ts",
+    "release:check": "npm run typecheck && npm run qa && npm run build"
   },
   "dependencies": {
     "@fortawesome/fontawesome-free": "^7.3.1",

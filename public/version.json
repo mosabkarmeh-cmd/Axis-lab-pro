@@ -1,0 +1,9 @@
+{
+  "name": "axis-lab-pro",
+  "version": "1.0.0",
+  "channel": "stable",
+  "workspaceSchemaVersion": 3,
+  "backupSchemaVersion": 1,
+  "minDesktopShellVersion": "1.0.0",
+  "releasedAt": "2026-12-29T00:00:00.000Z"
+}

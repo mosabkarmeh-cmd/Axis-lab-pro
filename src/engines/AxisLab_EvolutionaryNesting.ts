@@ -1908,9 +1908,10 @@ export function tryPairTilingFastPath<T extends NestableItem>(
   };
 
   interface PairCandidate {
+    mode: 'pair' | 'brick';
     rotA: number;
     rotB: number;
-    bx: number; // second part center relative to first part center
+    bx: number; // second part center relative to first part center (pair mode)
     by: number;
     pairW: number;
     pairH: number;
@@ -1921,8 +1922,20 @@ export function tryPairTilingFastPath<T extends NestableItem>(
     areaPerPart: number;
     maxCols: number;
     maxRows: number;
+    capacityParts: number;
     isFlush: boolean;
     isVerticalZipper: boolean;
+    // Brick-mode specific metadata
+    isHorizontalBrick?: boolean;
+    brickShift?: number;
+    brickColsEven?: number;
+    brickColsOdd?: number;
+    brickRowsEven?: number;
+    brickRowsOdd?: number;
+    normMinXA?: number;
+    normMinYA?: number;
+    normMinXB?: number;
+    normMinYB?: number;
   }
 
   const usableW = sheetWidth - sheetMargin * 2;
@@ -2004,7 +2017,6 @@ export function tryPairTilingFastPath<T extends NestableItem>(
       let stepX = pairW + safeGap;
       let stepY = pairH + safeGap;
       if (dirY > 0) {
-        // Vertical zipper: tighten stepY first so A' tucks right against B's heart lobe!
         let hiY = pairH + safeGap;
         while (!pairConfigClear(bx, by, 0, hiY)) hiY += 4;
         const loMinY = Math.max(8, Math.min(hA, hB) * 0.4);
@@ -2032,7 +2044,6 @@ export function tryPairTilingFastPath<T extends NestableItem>(
         }
         stepX = hiX + 0.05;
       } else {
-        // Horizontal zipper: tighten stepX first so A' tucks right against B's heart lobe!
         let hiX = pairW + safeGap;
         while (!pairConfigClear(bx, by, hiX, 0)) hiX += 4;
         const loMinX = Math.max(8, Math.min(wA, wB) * 0.4);
@@ -2082,6 +2093,7 @@ export function tryPairTilingFastPath<T extends NestableItem>(
     if (maxCols < 1 || maxRows < 1) return null;
 
     return {
+      mode: 'pair',
       rotA,
       rotB,
       bx: bestLocal.bx,
@@ -2092,12 +2104,213 @@ export function tryPairTilingFastPath<T extends NestableItem>(
       stepY: bestLocal.stepY,
       originMinX: bestLocal.originMinX,
       originMinY: bestLocal.originMinY,
-      areaPerPart: (bestLocal.stepX * bestLocal.stepY) * 0.5,
+      areaPerPart: bestLocal.stepX * bestLocal.stepY * 0.5,
       maxCols,
       maxRows,
+      capacityParts: maxCols * maxRows * 2,
       isFlush: bestLocal.isFlush,
       isVerticalZipper: isFlushVertZipper && bestLocal.isFlush,
     };
+  };
+
+  // Staggered Brick / Zipper evaluator (even row/col = baseAngle, odd row/col = baseAngle + 180° with phase shift)
+  const evalBrickConfig = (rotA: number, rotB: number, isHorizontalAxis: boolean): PairCandidate | null => {
+    const pAraw = transformLocalPoly(ref.polygon, rotA, 0, 0);
+    const bA0 = computePolyBounds(pAraw);
+    const pBraw = transformLocalPoly(ref.polygon, rotB, 0, 0);
+    const bB0 = computePolyBounds(pBraw);
+    const wA = bA0.maxX - bA0.minX;
+    const hA = bA0.maxY - bA0.minY;
+    const wB = bB0.maxX - bB0.minX;
+    const hB = bB0.maxY - bB0.minY;
+    if (Math.max(wA, wB) > usableW || Math.max(hA, hB) > usableH) return null;
+
+    const polyA = (ox: number, oy: number) => pAraw.map((pt) => ({ x: pt.x - bA0.minX + ox, y: pt.y - bA0.minY + oy }));
+    const polyB = (ox: number, oy: number) => pBraw.map((pt) => ({ x: pt.x - bB0.minX + ox, y: pt.y - bB0.minY + oy }));
+    const a0 = polyA(0, 0);
+    const b0 = polyB(0, 0);
+    const shiftFracs = [0.15, 0.25, 0.35, 0.5, 0.65, 0.75, 0.85];
+    let bestBrick: PairCandidate | null = null;
+
+    if (isHorizontalAxis) {
+      let hiX = Math.max(wA, wB) + safeGap + 1;
+      const minStrideX = Math.max(10, Math.max(wA, wB) * 0.65);
+      while (hiX - 6 >= minStrideX && isFree(a0, polyA(hiX - 6, 0)) && isFree(b0, polyB(hiX - 6, 0))) hiX -= 6;
+      let loX = Math.max(minStrideX, hiX - 6);
+      while (hiX - loX > 0.5) {
+        const mid = (loX + hiX) * 0.5;
+        if (isFree(a0, polyA(mid, 0)) && isFree(b0, polyB(mid, 0))) hiX = mid;
+        else loX = mid;
+      }
+      const strideX = hiX + 0.05;
+
+      for (let si = 0; si < shiftFracs.length; si++) {
+        const shift = shiftFracs[si] * strideX;
+        const brickClear = (sy: number, minGap: number = safeGap): boolean => {
+          const bShift = polyB(shift, sy);
+          return (
+            isFree(a0, bShift, minGap) &&
+            isFree(a0, polyB(shift - strideX, sy), minGap) &&
+            isFree(a0, polyB(shift + strideX, sy), minGap) &&
+            isFree(bShift, polyA(0, sy * 2), minGap) &&
+            isFree(bShift, polyA(strideX, sy * 2), minGap) &&
+            isFree(bShift, polyA(-strideX, sy * 2), minGap) &&
+            isFree(a0, polyA(0, sy * 2), minGap) &&
+            isFree(a0, polyA(strideX, sy * 2), minGap) &&
+            isFree(a0, polyA(-strideX, sy * 2), minGap) &&
+            isFree(bShift, polyB(shift, sy * 3), minGap) &&
+            isFree(bShift, polyB(shift + strideX, sy * 3), minGap) &&
+            isFree(bShift, polyB(shift - strideX, sy * 3), minGap)
+          );
+        };
+        const loBase = Math.max(10, Math.min(hA, hB) * 0.45);
+        let hiY = Math.max(hA, hB) + safeGap + 2;
+        let guard = 0;
+        while (!brickClear(hiY) && guard++ < 20) hiY += 6;
+        if (!brickClear(hiY)) continue;
+        while (hiY - 6 >= loBase && brickClear(hiY - 6)) hiY -= 6;
+        let loY = Math.max(loBase, hiY - 6);
+        while (hiY - loY > 0.5) {
+          const mid = (loY + hiY) * 0.5;
+          if (brickClear(mid)) hiY = mid;
+          else loY = mid;
+        }
+        const strideY = hiY + 0.05;
+        const rows = Math.floor((usableH - Math.max(hA, hB)) / Math.max(1, strideY)) + 1;
+        const colsEven = Math.floor((usableW - wA) / Math.max(1, strideX)) + 1;
+        const colsOdd = Math.max(0, Math.floor((usableW - shift - wB) / Math.max(1, strideX)) + 1);
+        const evenRows = Math.ceil(rows / 2);
+        const oddRows = Math.floor(rows / 2);
+        const capacityParts = evenRows * colsEven + oddRows * colsOdd;
+        const areaPerPart = strideX * strideY;
+        if (
+          capacityParts >= 2 &&
+          (!bestBrick ||
+            capacityParts > bestBrick.capacityParts ||
+            (capacityParts === bestBrick.capacityParts && areaPerPart < bestBrick.areaPerPart))
+        ) {
+          bestBrick = {
+            mode: 'brick',
+            rotA,
+            rotB,
+            bx: shift,
+            by: strideY,
+            pairW: Math.max(wA, shift + wB),
+            pairH: Math.max(hA, hB),
+            stepX: strideX,
+            stepY: strideY,
+            originMinX: 0,
+            originMinY: 0,
+            areaPerPart,
+            maxCols: Math.max(colsEven, colsOdd),
+            maxRows: rows,
+            capacityParts,
+            isFlush: true,
+            isVerticalZipper: false,
+            isHorizontalBrick: true,
+            brickShift: shift,
+            brickColsEven: colsEven,
+            brickColsOdd: colsOdd,
+            brickRowsEven: evenRows,
+            brickRowsOdd: oddRows,
+            normMinXA: bA0.minX,
+            normMinYA: bA0.minY,
+            normMinXB: bB0.minX,
+            normMinYB: bB0.minY,
+          };
+        }
+      }
+    } else {
+      let hiY = Math.max(hA, hB) + safeGap + 1;
+      const minStrideY = Math.max(10, Math.max(hA, hB) * 0.65);
+      while (hiY - 6 >= minStrideY && isFree(a0, polyA(0, hiY - 6)) && isFree(b0, polyB(0, hiY - 6))) hiY -= 6;
+      let loY = Math.max(minStrideY, hiY - 6);
+      while (hiY - loY > 0.5) {
+        const mid = (loY + hiY) * 0.5;
+        if (isFree(a0, polyA(0, mid)) && isFree(b0, polyB(0, mid))) hiY = mid;
+        else loY = mid;
+      }
+      const strideY = hiY + 0.05;
+
+      for (let si = 0; si < shiftFracs.length; si++) {
+        const shift = shiftFracs[si] * strideY;
+        const brickClear = (sx: number, minGap: number = safeGap): boolean => {
+          const bShift = polyB(sx, shift);
+          return (
+            isFree(a0, bShift, minGap) &&
+            isFree(a0, polyB(sx, shift - strideY), minGap) &&
+            isFree(a0, polyB(sx, shift + strideY), minGap) &&
+            isFree(bShift, polyA(sx * 2, 0), minGap) &&
+            isFree(bShift, polyA(sx * 2, strideY), minGap) &&
+            isFree(bShift, polyA(sx * 2, -strideY), minGap) &&
+            isFree(a0, polyA(sx * 2, 0), minGap) &&
+            isFree(a0, polyA(sx * 2, strideY), minGap) &&
+            isFree(a0, polyA(sx * 2, -strideY), minGap) &&
+            isFree(bShift, polyB(sx * 3, shift), minGap) &&
+            isFree(bShift, polyB(sx * 3, shift + strideY), minGap) &&
+            isFree(bShift, polyB(sx * 3, shift - strideY), minGap)
+          );
+        };
+        const loBase = Math.max(10, Math.min(wA, wB) * 0.45);
+        let hiX = Math.max(wA, wB) + safeGap + 2;
+        let guard = 0;
+        while (!brickClear(hiX) && guard++ < 20) hiX += 6;
+        if (!brickClear(hiX)) continue;
+        while (hiX - 6 >= loBase && brickClear(hiX - 6)) hiX -= 6;
+        let loX = Math.max(loBase, hiX - 6);
+        while (hiX - loX > 0.5) {
+          const mid = (loX + hiX) * 0.5;
+          if (brickClear(mid)) hiX = mid;
+          else loX = mid;
+        }
+        const strideX = hiX + 0.05;
+        const cols = Math.floor((usableW - Math.max(wA, wB)) / Math.max(1, strideX)) + 1;
+        const rowsEven = Math.floor((usableH - hA) / Math.max(1, strideY)) + 1;
+        const rowsOdd = Math.max(0, Math.floor((usableH - shift - hB) / Math.max(1, strideY)) + 1);
+        const evenCols = Math.ceil(cols / 2);
+        const oddCols = Math.floor(cols / 2);
+        const capacityParts = evenCols * rowsEven + oddCols * rowsOdd;
+        const areaPerPart = strideX * strideY;
+        if (
+          capacityParts >= 2 &&
+          (!bestBrick ||
+            capacityParts > bestBrick.capacityParts ||
+            (capacityParts === bestBrick.capacityParts && areaPerPart < bestBrick.areaPerPart))
+        ) {
+          bestBrick = {
+            mode: 'brick',
+            rotA,
+            rotB,
+            bx: strideX,
+            by: shift,
+            pairW: Math.max(wA, wB),
+            pairH: Math.max(hA, shift + hB),
+            stepX: strideX,
+            stepY: strideY,
+            originMinX: 0,
+            originMinY: 0,
+            areaPerPart,
+            maxCols: cols,
+            maxRows: Math.max(rowsEven, rowsOdd),
+            capacityParts,
+            isFlush: true,
+            isVerticalZipper: true,
+            isHorizontalBrick: false,
+            brickShift: shift,
+            brickColsEven: evenCols,
+            brickColsOdd: oddCols,
+            brickRowsEven: rowsEven,
+            brickRowsOdd: rowsOdd,
+            normMinXA: bA0.minX,
+            normMinYA: bA0.minY,
+            normMinXB: bB0.minX,
+            normMinYB: bB0.minY,
+          };
+        }
+      }
+    }
+
+    return bestBrick;
   };
 
   const candidates: PairCandidate[] = [];
@@ -2115,65 +2328,217 @@ export function tryPairTilingFastPath<T extends NestableItem>(
     tryPush(0, 180, 1, 0);
     tryPush(0, 180, 0, 1);
     tryPush(90, 90, 1, 0);
+    // Compete Staggered Brick / Zipper layouts directly when batch is concave/topper and >= 4 parts
+    if (count >= 4 && (refFillRatio < 0.78 || isTopperLike)) {
+      const bHoriz = evalBrickConfig(0, 180, true);
+      if (bHoriz) candidates.push(bHoriz);
+      const bVert = evalBrickConfig(90, 270, false);
+      if (bVert) candidates.push(bVert);
+    }
   }
 
   if (candidates.length === 0) return null;
   candidates.sort((a, b) => {
-    // Prefer flush vertical 90/270 zipper matching workshop topper columns when within tie tolerance
-    const tieTol = isTopperLike ? 0.06 : 0.02;
-    const nearTie = Math.abs(a.areaPerPart - b.areaPerPart) <= Math.min(a.areaPerPart, b.areaPerPart) * tieTol;
+    // 1) Strictly maximize actual sheet capacity first
+    if (b.capacityParts !== a.capacityParts) return b.capacityParts - a.capacityParts;
+    // 2) Only break true ties (<= 1% effective area diff) in favor of vertical 90°/270° zippers
+    const areaDiff = Math.abs(a.areaPerPart - b.areaPerPart);
+    const nearTie = areaDiff <= Math.min(a.areaPerPart, b.areaPerPart) * 0.01;
     if (nearTie && a.isVerticalZipper !== b.isVerticalZipper) {
       return a.isVerticalZipper ? -1 : 1;
     }
+    // 3) Otherwise minimize effective area per part
     return a.areaPerPart - b.areaPerPart;
   });
   const best = candidates[0];
 
-  // Ensure the pair actually packs meaningfully tighter than naive single bounding-box grid
+  // Ensure the layout actually packs meaningfully tighter than naive single bounding-box grid
   const naiveArea = (refW + partSpacing) * (refH + partSpacing);
   const isSingleRect = ref.polygon.length === 4 && Math.abs(ref.area - refW * refH) < refW * refH * 0.05;
   if (!isSingleRect && best.areaPerPart > naiveArea * 1.06) {
     return null;
   }
 
-  const pairsPerSheet = best.maxCols * best.maxRows;
-  const partsPerSheet = pairsPerSheet * 2;
+  // Exhaustive periodic unit-cell + all surrounding neighbor verification (guarantees 0 overlap across entire sheet)
+  if (best.mode === 'pair') {
+    const pA0 = transformLocalPoly(ref.polygon, best.rotA, 0, 0);
+    const pB0 = transformLocalPoly(ref.polygon, best.rotB, best.bx, best.by);
+    if (!isFree(pA0, pB0, partSpacing)) return null;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        if (dx === 0 && dy === 0) continue;
+        const ox = dx * best.stepX;
+        const oy = dy * best.stepY;
+        const pA1 = transformLocalPoly(ref.polygon, best.rotA, ox, oy);
+        const pB1 = transformLocalPoly(ref.polygon, best.rotB, best.bx + ox, best.by + oy);
+        if (
+          !isFree(pA0, pA1, partSpacing) ||
+          !isFree(pA0, pB1, partSpacing) ||
+          !isFree(pB0, pA1, partSpacing) ||
+          !isFree(pB0, pB1, partSpacing)
+        ) {
+          return null;
+        }
+      }
+    }
+  } else {
+    const shift = best.brickShift || 0;
+    const pAraw = transformLocalPoly(ref.polygon, best.rotA, 0, 0);
+    const pBraw = transformLocalPoly(ref.polygon, best.rotB, 0, 0);
+    const nAx = best.normMinXA || 0;
+    const nAy = best.normMinYA || 0;
+    const nBx = best.normMinXB || 0;
+    const nBy = best.normMinYB || 0;
+    const pA = (ox: number, oy: number) => pAraw.map((pt) => ({ x: pt.x - nAx + ox, y: pt.y - nAy + oy }));
+    const pB = (ox: number, oy: number) => pBraw.map((pt) => ({ x: pt.x - nBx + ox, y: pt.y - nBy + oy }));
+    const a0 = pA(0, 0);
+    if (best.isHorizontalBrick) {
+      const sX = best.stepX;
+      const sY = best.stepY;
+      const b0 = pB(shift, sY);
+      if (
+        !isFree(a0, pA(sX, 0), partSpacing) ||
+        !isFree(b0, pB(shift + sX, sY), partSpacing) ||
+        !isFree(a0, b0, partSpacing) ||
+        !isFree(a0, pB(shift - sX, sY), partSpacing) ||
+        !isFree(a0, pB(shift + sX, sY), partSpacing) ||
+        !isFree(b0, pA(0, sY * 2), partSpacing) ||
+        !isFree(b0, pA(sX, sY * 2), partSpacing) ||
+        !isFree(b0, pA(-sX, sY * 2), partSpacing) ||
+        !isFree(a0, pA(0, sY * 2), partSpacing) ||
+        !isFree(a0, pA(sX, sY * 2), partSpacing) ||
+        !isFree(a0, pA(-sX, sY * 2), partSpacing) ||
+        !isFree(b0, pB(shift, sY * 3), partSpacing) ||
+        !isFree(b0, pB(shift + sX, sY * 3), partSpacing) ||
+        !isFree(b0, pB(shift - sX, sY * 3), partSpacing)
+      ) {
+        return null;
+      }
+    } else {
+      const sX = best.stepX;
+      const sY = best.stepY;
+      const b0 = pB(sX, shift);
+      if (
+        !isFree(a0, pA(0, sY), partSpacing) ||
+        !isFree(b0, pB(sX, shift + sY), partSpacing) ||
+        !isFree(a0, b0, partSpacing) ||
+        !isFree(a0, pB(sX, shift - sY), partSpacing) ||
+        !isFree(a0, pB(sX, shift + sY), partSpacing) ||
+        !isFree(b0, pA(sX * 2, 0), partSpacing) ||
+        !isFree(b0, pA(sX * 2, sY), partSpacing) ||
+        !isFree(b0, pA(sX * 2, -sY), partSpacing) ||
+        !isFree(a0, pA(sX * 2, 0), partSpacing) ||
+        !isFree(a0, pA(sX * 2, sY), partSpacing) ||
+        !isFree(a0, pA(sX * 2, -sY), partSpacing) ||
+        !isFree(b0, pB(sX * 3, shift), partSpacing) ||
+        !isFree(b0, pB(sX * 3, shift + sY), partSpacing) ||
+        !isFree(b0, pB(sX * 3, shift - sY), partSpacing)
+      ) {
+        return null;
+      }
+    }
+  }
+
+  const partsPerSheet = best.capacityParts;
+  if (partsPerSheet < 1) return null;
   const sheetsNeeded = Math.ceil(count / partsPerSheet);
 
-  // Build exact mm coordinates for every part (odd trailing part lands in half-pair slot)
+  // Build exact mm coordinates for every part
   const pxPerMm = getCanvasPixelsPerMm(sheetWidth, sheetHeight);
   const sheetLeftPx = (-sheetWidth * pxPerMm) / 2;
   const sheetTopPx = (-sheetHeight * pxPerMm) / 2;
-  const sheetGapMm = 100;
+
+  // Precompute slot coordinates for brick mode (strict O(partsPerSheet))
+  const brickSlots: Array<{ cx: number; cy: number; rot: number; row: number; col: number }> = [];
+  if (best.mode === 'brick') {
+    const shift = best.brickShift || 0;
+    const nAx = best.normMinXA || 0;
+    const nAy = best.normMinYA || 0;
+    const nBx = best.normMinXB || 0;
+    const nBy = best.normMinYB || 0;
+    if (best.isHorizontalBrick) {
+      const cEven = best.brickColsEven || 0;
+      const cOdd = best.brickColsOdd || 0;
+      for (let r = 0; r < best.maxRows; r++) {
+        const isOdd = r % 2 === 1;
+        const nCols = isOdd ? cOdd : cEven;
+        const oy = sheetMargin + r * best.stepY;
+        for (let c = 0; c < nCols; c++) {
+          const ox = sheetMargin + (isOdd ? shift : 0) + c * best.stepX;
+          brickSlots.push({
+            cx: ox - (isOdd ? nBx : nAx),
+            cy: oy - (isOdd ? nBy : nAy),
+            rot: isOdd ? best.rotB : best.rotA,
+            row: r,
+            col: c,
+          });
+        }
+      }
+    } else {
+      const rEven = best.brickRowsEven || 0;
+      const rOdd = best.brickRowsOdd || 0;
+      for (let c = 0; c < best.maxCols; c++) {
+        const isOdd = c % 2 === 1;
+        const nRows = isOdd ? rOdd : rEven;
+        const ox = sheetMargin + c * best.stepX;
+        for (let r = 0; r < nRows; r++) {
+          const oy = sheetMargin + (isOdd ? shift : 0) + r * best.stepY;
+          brickSlots.push({
+            cx: ox - (isOdd ? nBx : nAx),
+            cy: oy - (isOdd ? nBy : nAy),
+            rot: isOdd ? best.rotB : best.rotA,
+            row: r,
+            col: c,
+          });
+        }
+      }
+    }
+    if (brickSlots.length < partsPerSheet) return null;
+  }
 
   let maxUsedX = 0;
   let maxUsedY = 0;
   const updatedItems: T[] = new Array(decomposedItems.length);
-  const placedCheckPolys: Array<{ sheet: number; pts: Point2D[]; bounds: { minX: number; minY: number; maxX: number; maxY: number } }> = [];
+  const boundaryPolys = new Map<number, Point2D[]>(); // check sheet edges (first/last row & col)
 
   for (let i = 0; i < count; i++) {
     const part = serializableParts[i];
     const item = decomposedItems[part.originalIndex];
     const sheetIdx = Math.floor(i / partsPerSheet);
     const idxInSheet = i % partsPerSheet;
-    const pairIdx = Math.floor(idxInSheet / 2);
-    const isSecondInPair = idxInSheet % 2 === 1;
 
-    // Fill vertical 90/270 zippers column-first so alternating hearts stack into a clean single column!
-    const col = best.isVerticalZipper ? Math.floor(pairIdx / best.maxRows) : pairIdx % best.maxCols;
-    const row = best.isVerticalZipper ? pairIdx % best.maxRows : Math.floor(pairIdx / best.maxCols);
+    let localCenterX: number;
+    let localCenterY: number;
+    let rotDeg: number;
+    let isEdgePart = false;
 
-    const sheetOffsetX = sheetIdx * (sheetWidth + sheetGapMm);
-    const basePartACenterX = sheetMargin + col * best.stepX - best.originMinX;
-    const basePartACenterY = sheetMargin + row * best.stepY - best.originMinY;
+    if (best.mode === 'brick') {
+      const slot = brickSlots[idxInSheet];
+      localCenterX = slot.cx;
+      localCenterY = slot.cy;
+      rotDeg = ((slot.rot % 360) + 360) % 360;
+      isEdgePart =
+        slot.row === 0 ||
+        slot.row >= best.maxRows - 1 ||
+        slot.col === 0 ||
+        slot.col >= best.maxCols - 1;
+    } else {
+      const pairIdx = Math.floor(idxInSheet / 2);
+      const isSecondInPair = idxInSheet % 2 === 1;
+      const col = best.isVerticalZipper ? Math.floor(pairIdx / best.maxRows) : pairIdx % best.maxCols;
+      const row = best.isVerticalZipper ? pairIdx % best.maxRows : Math.floor(pairIdx / best.maxCols);
+      const basePartACenterX = sheetMargin + col * best.stepX - best.originMinX;
+      const basePartACenterY = sheetMargin + row * best.stepY - best.originMinY;
+      localCenterX = basePartACenterX + (isSecondInPair ? best.bx : 0);
+      localCenterY = basePartACenterY + (isSecondInPair ? best.by : 0);
+      rotDeg = (((isSecondInPair ? best.rotB : best.rotA) % 360) + 360) % 360;
+      isEdgePart = row === 0 || row === best.maxRows - 1 || col === 0 || col === best.maxCols - 1;
+    }
 
-    const localCenterX = basePartACenterX + (isSecondInPair ? best.bx : 0);
-    const localCenterY = basePartACenterY + (isSecondInPair ? best.by : 0);
-    const rotDeg = ((isSecondInPair ? best.rotB : best.rotA) % 360 + 360) % 360;
-
+    const sheetOffsetX = sheetIdx * (sheetWidth + MULTI_SHEET_GAP_MM);
     const localPoly = transformLocalPoly(ref.polygon, rotDeg, localCenterX, localCenterY);
     const lb = computePolyBounds(localPoly);
-    // Strict sheet bounds check
+    // Strict sheet bounds check for every single part
     if (
       lb.minX < sheetMargin - 0.5 ||
       lb.minY < sheetMargin - 0.5 ||
@@ -2190,15 +2555,14 @@ export function tryPairTilingFastPath<T extends NestableItem>(
       maxUsedY = Math.max(maxUsedY, sheetHeight - sheetMargin);
     }
 
-    // Spot-check the first few pairs + neighboring tile boundary for guaranteed 0 overlap
-    if (placedCheckPolys.length < 12) {
-      for (let k = 0; k < placedCheckPolys.length; k++) {
-        if (placedCheckPolys[k].sheet !== sheetIdx) continue;
-        if (!isFree(placedCheckPolys[k].pts, localPoly, partSpacing)) {
+    // Verify boundary parts (first/last row & column on sheet 0) against placed sample (O(1) bounded)
+    if (sheetIdx === 0 && isEdgePart && boundaryPolys.size < 24) {
+      for (const prevPoly of boundaryPolys.values()) {
+        if (!isFree(prevPoly, localPoly, partSpacing)) {
           return null;
         }
       }
-      placedCheckPolys.push({ sheet: sheetIdx, pts: localPoly, bounds: lb });
+      boundaryPolys.set(idxInSheet, localPoly);
     }
 
     const centerXMm = sheetOffsetX + localCenterX;
@@ -2226,6 +2590,7 @@ export function tryPairTilingFastPath<T extends NestableItem>(
     Math.min(99.5, (totalPartsArea / Math.max(1, usedW * usedH * sheetsNeeded)) * 100).toFixed(1)
   );
   const compMs = Math.max(1, Math.round((performance.now() - t0) * 10) / 10);
+  const modeLabel = best.mode === 'brick' ? 'Staggered Brick' : 'Pair-Tiling';
 
   return {
     items: optimizeLaserCutSequenceOrder(updatedItems, sheetWidth, sheetHeight),
@@ -2244,7 +2609,7 @@ export function tryPairTilingFastPath<T extends NestableItem>(
       reusableOffcutAreaMm2: Math.max(0, Math.round(totalSheetArea - usedW * usedH * sheetsNeeded)),
       totalContactPerimeterMm: 0,
       strategyUsed: 'HARMONIC_MODULAR_CLUSTER',
-      winningStrategyLabel: `صف زوجي متداخل فائق السرعة (Pair-Tiling ${best.rotA}°/${best.rotB}° • ×${count})`,
+      winningStrategyLabel: `صف متعاكس فائق السرعة (${modeLabel} ${best.rotA}°/${best.rotB}° • ×${count})`,
       computationTimeMs: compMs,
       evaluatedHypothesesCount: candidates.length,
     },

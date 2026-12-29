@@ -2978,18 +2978,13 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
         consider(brickVert, gridVertArea, baseVert);
         consider(brickHoriz, gridHorizArea, baseHoriz);
 
-        const repFill = (repPart.area || 0) / Math.max(1, (repPart.width || 1) * (repPart.height || 1));
-        const repAsp = Math.max(repPart.width || 1, repPart.height || 1) / Math.max(1, Math.min(repPart.width || 1, repPart.height || 1));
-        const repTopperLike = Boolean(repPart.isTopper) || (repFill < 0.62 && repAsp >= 1.15);
-        const tieTol = repTopperLike ? 0.06 : 0.02;
-
         qualified.sort((a, b) => {
+          if (b.capacityParts !== a.capacityParts) return b.capacityParts - a.capacityParts;
           const areaDiff = Math.abs(a.pairEffectiveArea - b.pairEffectiveArea);
-          const nearTie = areaDiff <= Math.min(a.pairEffectiveArea, b.pairEffectiveArea) * tieTol;
+          const nearTie = areaDiff <= Math.min(a.pairEffectiveArea, b.pairEffectiveArea) * 0.01;
           const aVertZip = a.angA === 90 && a.angB === 270 && a.isFlush;
           const bVertZip = b.angA === 90 && b.angB === 270 && b.isFlush;
           if (nearTie && aVertZip !== bVertZip) return aVertZip ? -1 : 1;
-          if (b.capacityParts !== a.capacityParts) return b.capacityParts - a.capacityParts;
           return a.pairEffectiveArea - b.pairEffectiveArea;
         });
         chosen = qualified.length > 0 ? qualified[0] : null;
@@ -3939,8 +3934,8 @@ function evaluateChromosomeNFP(chromosome, parts, config, geoCache, evalCache) {
             _gCandX[probeCount] = pl.x + pl.w * 0.5 - tw * 0.5; _gCandY[probeCount] = pl.y + pl.h - th; probeCount++;
             concaveAdded++;
           }
-          const stepX = Math.max(28, Math.min(72, searchMaxX / 5));
-          const stepY = Math.max(28, Math.min(72, searchMaxY / 4));
+          const stepX = Math.max(16, Math.min(32, searchMaxX / 10));
+          const stepY = Math.max(16, Math.min(32, searchMaxY / 8));
           for (let gy = 0; gy <= searchMaxY + 0.1 && probeCount < pMax; gy += stepY) {
             for (let gx = 0; gx <= searchMaxX + 0.1 && probeCount < pMax; gx += stepX) {
               _gCandX[probeCount] = Math.min(searchMaxX, gx);
