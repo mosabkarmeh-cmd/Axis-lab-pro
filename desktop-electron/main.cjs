@@ -6,8 +6,17 @@ app.commandLine.appendSwitch('js-flags', '--max-old-space-size=4096');
 app.commandLine.appendSwitch('enable-webgl');
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
 
+function resolveWindowIconPath() {
+  const candidates = [
+    path.join(__dirname, 'dist', 'favicon.ico'),
+    path.join(__dirname, '..', 'dist', 'favicon.ico'),
+    path.join(__dirname, '..', 'public', 'favicon.ico'),
+  ];
+  return candidates.find((candidate) => fs.existsSync(candidate));
+}
+
 function createMainWindow() {
-  const iconPath = path.join(__dirname, '..', 'public', 'favicon.ico');
+  const iconPath = resolveWindowIconPath();
   const win = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -15,7 +24,7 @@ function createMainWindow() {
     minHeight: 700,
     backgroundColor: '#070A0F',
     title: 'Axis Lab Pro',
-    icon: fs.existsSync(iconPath) ? iconPath : undefined,
+    icon: iconPath,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,

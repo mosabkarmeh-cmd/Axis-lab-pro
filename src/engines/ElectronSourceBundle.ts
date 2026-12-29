@@ -1,6 +1,9 @@
 /**
- * Axis Lab Pro — Standalone Testing Playground & Electron Bundle
- * يتضمن الكود الكامل الجاهز للنسخ واللصق كـ Module/Tab داخل Axis Lab Pro:
+ * Axis Lab Pro — Legacy Standalone Testing Playground Template
+ * NOTE: Legacy Playground lazily loaded ONLY in the `electron-code` tab.
+ * Uses optional CDN links for standalone copy/paste preview and is NOT part
+ * of the core offline runtime bundle or Windows Electron desktop shell.
+ * Includes copy-paste demo strings for:
  * 1. index.html
  * 2. styles.css
  * 3. renderer.js

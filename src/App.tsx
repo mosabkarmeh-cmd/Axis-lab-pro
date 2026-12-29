@@ -19,9 +19,7 @@ import {
   resolvePatternType,
   modelToEngineOutput,
 } from './engines/AxisLab_IslamicPatternsEngine';
-import { DynamicParamsForm } from './components/DynamicParamsForm';
 import {
-  MaterialLibraryPanel,
   MaterialPreset,
   DEFAULT_MATERIAL_PRESETS,
   resolvePresetLayerConfig,
@@ -134,64 +132,47 @@ import {
   type MultiSheetNestingPlan,
 } from './engines/AxisLab_MultiSheetEngine';
 
-const BatchProcessorPanel = React.lazy(() =>
-  import('./components/BatchProcessorPanel').then((m) => ({ default: m.BatchProcessorPanel }))
-);
-const ImageProcessingLabModal = React.lazy(() =>
-  import('./components/ImageProcessingLabModal').then((m) => ({ default: m.ImageProcessingLabModal }))
-);
-const BoxIsometric3DModal = React.lazy(() =>
-  import('./components/BoxIsometric3DModal').then((m) => ({ default: m.BoxIsometric3DModal }))
-);
-const BoxAssemblyGuideModal = React.lazy(() =>
-  import('./components/BoxAssemblyGuideModal').then((m) => ({ default: m.BoxAssemblyGuideModal }))
-);
-const UniversalImportStudioModal = React.lazy(() =>
-  import('./components/UniversalImportStudioModal').then((m) => ({ default: m.UniversalImportStudioModal }))
-);
-const ProgramArchivePanel = React.lazy(() =>
-  import('./components/ProgramArchivePanel').then((m) => ({ default: m.ProgramArchivePanel }))
-);
-const ProductionQuoteModal = React.lazy(() =>
-  import('./components/ProductionQuoteModal').then((m) => ({ default: m.ProductionQuoteModal }))
-);
-const ShortcutsModal = React.lazy(() =>
-  import('./components/ShortcutsModal').then((m) => ({ default: m.ShortcutsModal }))
-);
-const ProjectsAndTemplatesModal = React.lazy(() =>
-  import('./components/ProjectsAndTemplatesModal').then((m) => ({
-    default: m.ProjectsAndTemplatesModal,
-  }))
-);
-const FullBackupModal = React.lazy(() =>
-  import('./components/FullBackupModal').then((m) => ({ default: m.FullBackupModal }))
-);
-const AutoNestProgressBar = React.lazy(() =>
-  import('./components/AutoNestProgressBar').then((m) => ({ default: m.AutoNestProgressBar }))
-);
-const ToolpathVisualizerHud = React.lazy(() =>
-  import('./components/ToolpathVisualizerOverlay').then((m) => ({
-    default: m.ToolpathVisualizerHud,
-  }))
-);
-const ToolpathLaserSimulationCanvasOverlay = React.lazy(() =>
-  import('./components/ToolpathVisualizerOverlay').then((m) => ({
-    default: m.ToolpathLaserSimulationCanvasOverlay,
-  }))
-);
-const GeometryCognitionCanvasOverlay = React.lazy(() =>
-  import('./components/GeometryCognitionOverlay').then((m) => ({
-    default: m.GeometryCognitionCanvasOverlay,
-  }))
-);
-const GeometryCognitionHudPanel = React.lazy(() =>
-  import('./components/GeometryCognitionOverlay').then((m) => ({
-    default: m.GeometryCognitionHudPanel,
-  }))
-);
-const CommandPaletteModal = React.lazy(() =>
-  import('./components/CommandPaletteModal').then((m) => ({ default: m.CommandPaletteModal }))
-);
+import {
+  ImageProcessingLabModal,
+  BoxIsometric3DModal,
+  BoxAssemblyGuideModal,
+  UniversalImportStudioModal,
+  ProductionQuoteModal,
+  ShortcutsModal,
+  ProjectsAndTemplatesModal,
+  FullBackupModal,
+  AutoNestProgressBar,
+  ToolpathVisualizerHud,
+  ToolpathLaserSimulationCanvasOverlay,
+  GeometryCognitionCanvasOverlay,
+  GeometryCognitionHudPanel,
+  CommandPaletteModal,
+} from './app/lazyModals';
+import { CanvasRulers } from './components/workspace/CanvasRulers';
+import { ExplorerSidebar } from './components/workspace/ExplorerSidebar';
+import { InspectorSidebar } from './components/workspace/InspectorSidebar';
+import {
+  type CanvasItem,
+  type SmartSnapGuide,
+  type CanvasGuideLine,
+  ensureCenterLineGuides,
+} from './app/types';
+import {
+  type ShortcutActionId,
+  type ShortcutBinding,
+  type ShortcutDefinition,
+  SHORTCUT_DEFINITIONS,
+  DEFAULT_SHORTCUT_BINDINGS,
+  formatShortcutBadge,
+  loadSavedShortcutBindings,
+  saveShortcutBindings,
+} from './app/shortcuts';
+import {
+  findNonOverlappingSpawnClusterOffset,
+  findNonOverlappingSpawnPosition,
+} from './app/viewportHelpers';
+export { SHORTCUT_DEFINITIONS, DEFAULT_SHORTCUT_BINDINGS, formatShortcutBadge, ensureCenterLineGuides };
+export type { ShortcutActionId, ShortcutBinding, ShortcutDefinition, CanvasGuideLine };
 
 declare global {
   namespace JSX {
@@ -229,378 +210,11 @@ declare global {
   }
 }
 
-interface CanvasItem {
-  id: string;
-  name: string;
-  categoryKey?: string;
-  toolKey: string;
-  paramValues?: Record<string, any>;
-  svg: string;
-  dxf: string;
-  x: number;
-  y: number;
-  rotation: number;
-  scale: number;
-  scaleX?: number;
-  scaleY?: number;
-  flipX?: boolean;
-  flipY?: boolean;
-  groupId?: string;
-  locked?: boolean;
-  widthMm: number;
-  heightMm: number;
-  materialPresetId?: string;
-  materialPresetName?: string;
-}
+// CanvasItem & SmartSnapGuide extracted to ./app/types
 
-interface SmartSnapGuide {
-  id: string;
-  axis: 'x' | 'y';
-  pos: number;
-  kind: 'sheet-origin' | 'sheet-edge' | 'sheet-center' | 'item-center' | 'item-edge' | 'user-guide' | 'grid';
-  label: string;
-}
+// Shortcut definitions & persistence extracted to ./app/shortcuts
 
-export type ShortcutActionId =
-  | 'importDxf'
-  | 'runNesting'
-  | 'openMaterialLibrary'
-  | 'openHalftoneLab'
-  | 'runQuickPack'
-  | 'generateShape'
-  | 'focusSelected'
-  | 'fitSheet'
-  | 'centerSelectedOnSheet'
-  | 'duplicateSelected'
-  | 'rotateSelected90'
-  | 'rotateSelected45'
-  | 'mirrorHorizontal'
-  | 'mirrorVertical'
-  | 'lockSelected'
-  | 'cycleGridStyle'
-  | 'toggleSmartSnap'
-  | 'toggleRulers'
-  | 'toggleGeometryCognition'
-  | 'toggleToolpath'
-  | 'exportSvg'
-  | 'exportDxf';
-
-export interface ShortcutBinding {
-  code: string;
-  keyLabel: string;
-  ctrl?: boolean;
-  shift?: boolean;
-  alt?: boolean;
-}
-
-export interface ShortcutDefinition {
-  id: ShortcutActionId;
-  titleAr: string;
-  titleEn: string;
-  category: 'الملفات والتعشيش' | 'الخامات والتوليد' | 'التحكم بالكانفاس' | 'الشبكة والعرض الهندسي';
-  description: string;
-  icon: string;
-}
-
-const SHORTCUTS_STORAGE_KEY = 'axislab_custom_shortcuts_v1';
-
-export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
-  {
-    id: 'importDxf',
-    titleAr: 'استيراد ملفات DXF / SVG / صور',
-    titleEn: 'Smart Import',
-    category: 'الملفات والتعشيش',
-    description: 'فتح نافذة الاستيراد الذكي لملفات DXF وSVG والصور',
-    icon: 'fa-file-import',
-  },
-  {
-    id: 'runNesting',
-    titleAr: 'تشغيل التعشيش الآلي',
-    titleEn: 'Run Auto Nest',
-    category: 'الملفات والتعشيش',
-    description: 'ترتيب جميع القطع تلقائياً بأعلى كفاءة على اللوح القياسي',
-    icon: 'fa-table-cells-large',
-  },
-  {
-    id: 'runQuickPack',
-    titleAr: 'الرص الشريطي السريع',
-    titleEn: 'Quick Pack (1D)',
-    category: 'الملفات والتعشيش',
-    description: 'رص القطع في صف أفقي واحد لتغذية الألواح الطولية',
-    icon: 'fa-grip-lines',
-  },
-  {
-    id: 'exportSvg',
-    titleAr: 'تصدير ملف SVG',
-    titleEn: 'Export SVG',
-    category: 'الملفات والتعشيش',
-    description: 'تحميل التصميم الحالي بصيغة SVG جاهزة للقص',
-    icon: 'fa-bezier-curve',
-  },
-  {
-    id: 'exportDxf',
-    titleAr: 'تصدير ملف DXF',
-    titleEn: 'Export DXF',
-    category: 'الملفات والتعشيش',
-    description: 'تحميل التصميم الحالي بصيغة DXF متعدد الطبقات',
-    icon: 'fa-file-export',
-  },
-  {
-    id: 'generateShape',
-    titleAr: 'إضافة / توليد قطعة جديدة',
-    titleEn: 'Add / Generate Piece',
-    category: 'الخامات والتوليد',
-    description: 'تنفيذ المحرك الهندسي وإضافة قطعة جديدة إلى اللوح',
-    icon: 'fa-bolt',
-  },
-  {
-    id: 'openMaterialLibrary',
-    titleAr: 'فتح مكتبة الخامات',
-    titleEn: 'Open Material Library',
-    category: 'الخامات والتوليد',
-    description: 'الانتقال المباشر إلى مكتبة الخامات وإعدادات الليزر والـ Kerf',
-    icon: 'fa-layer-group',
-  },
-  {
-    id: 'openHalftoneLab',
-    titleAr: 'فتح مختبر التتبع والهافتون',
-    titleEn: 'Trace & Halftone Lab',
-    category: 'الخامات والتوليد',
-    description: 'فتح مختبر معالجة الصور وتحويلها إلى مسارات قص وحفر ليزر',
-    icon: 'fa-microchip',
-  },
-  {
-    id: 'toggleToolpath',
-    titleAr: 'معاينة مسار الليزر والـ Analytics',
-    titleEn: 'Toggle Laser Toolpath',
-    category: 'الخامات والتوليد',
-    description: 'إظهار/إخفاء محاكاة رأس الليزر وتحليلات الطاقة ونقاط الاختراق',
-    icon: 'fa-wand-magic-sparkles',
-  },
-  {
-    id: 'rotateSelected90',
-    titleAr: 'تدوير العنصر 90°',
-    titleEn: 'Rotate 90°',
-    category: 'التحكم بالكانفاس',
-    description: 'تدوير العناصر المحددة بزاوية 90 درجة فورية',
-    icon: 'fa-rotate',
-  },
-  {
-    id: 'rotateSelected45',
-    titleAr: 'تدوير العنصر 45°',
-    titleEn: 'Rotate 45°',
-    category: 'التحكم بالكانفاس',
-    description: 'تدوير العناصر المحددة بزاوية 45 درجة للأشكال المائلة',
-    icon: 'fa-compass-drafting',
-  },
-  {
-    id: 'centerSelectedOnSheet',
-    titleAr: 'توسيط العنصر في مركز اللوح (0,0)',
-    titleEn: 'Center on Sheet',
-    category: 'التحكم بالكانفاس',
-    description: 'نقل القطعة المحددة فوراً إلى نقطة الأصل (0,0) وسط اللوح',
-    icon: 'fa-crosshairs',
-  },
-  {
-    id: 'duplicateSelected',
-    titleAr: 'تكرار العنصر المحدد',
-    titleEn: 'Duplicate Selected',
-    category: 'التحكم بالكانفاس',
-    description: 'استنساخ القطعة المحددة مع إزاحة تلقائية ذكية تمنع التراكب',
-    icon: 'fa-clone',
-  },
-  {
-    id: 'mirrorHorizontal',
-    titleAr: 'انعكاس أفقي (Mirror X)',
-    titleEn: 'Mirror Horizontal',
-    category: 'التحكم بالكانفاس',
-    description: 'قلب العنصر المحدد أفقياً حول محوره',
-    icon: 'fa-arrows-left-right',
-  },
-  {
-    id: 'mirrorVertical',
-    titleAr: 'انعكاس عمودي (Mirror Y)',
-    titleEn: 'Mirror Vertical',
-    category: 'التحكم بالكانفاس',
-    description: 'قلب العنصر المحدد عمودياً حول محوره',
-    icon: 'fa-arrows-up-down',
-  },
-  {
-    id: 'lockSelected',
-    titleAr: 'قفل / فك قفل العنصر المحدد',
-    titleEn: 'Lock / Unlock Selected',
-    category: 'التحكم بالكانفاس',
-    description: 'تثبيت وقفل القطعة المحددة لمنع تحريكها بالخطأ أو فك قفلها',
-    icon: 'fa-lock',
-  },
-  {
-    id: 'fitSheet',
-    titleAr: 'احتواء اللوح بالكامل في الشاشة',
-    titleEn: 'Fit Sheet to Screen',
-    category: 'الشبكة والعرض الهندسي',
-    description: 'ضبط الزوم والتمركز التلقائي لإظهار لوح 1200×800 مم بالكامل',
-    icon: 'fa-expand',
-  },
-  {
-    id: 'focusSelected',
-    titleAr: 'تركيز الكاميرا على القطعة المحددة',
-    titleEn: 'Focus Selected Piece',
-    category: 'الشبكة والعرض الهندسي',
-    description: 'تقريب الكاميرا وتوسيطها على العنصر المحدد',
-    icon: 'fa-location-crosshairs',
-  },
-  {
-    id: 'cycleGridStyle',
-    titleAr: 'تبديل نمط الشبكة الهندسية الخلفية',
-    titleEn: 'Cycle CAD Grid Style',
-    category: 'الشبكة والعرض الهندسي',
-    description: 'التنقل بين أنماط الشبكة (خطوط CAD / نقاط دقيقة / تقاطعات / إخفاء)',
-    icon: 'fa-border-all',
-  },
-  {
-    id: 'toggleSmartSnap',
-    titleAr: 'تبديل الجذب المغناطيسي الذكي',
-    titleEn: 'Toggle Smart Snap',
-    category: 'الشبكة والعرض الهندسي',
-    description: 'تفعيل أو إيقاف الانطباق المغناطيسي على الشبكة وحواف القطع',
-    icon: 'fa-magnet',
-  },
-  {
-    id: 'toggleRulers',
-    titleAr: 'إظهار / إخفاء المساطر الهندسية',
-    titleEn: 'Toggle Millimeter Rulers',
-    category: 'الشبكة والعرض الهندسي',
-    description: 'إظهار أو إخفاء المساطر العلوية والجانبية المعايَرة بالمليمتر',
-    icon: 'fa-ruler-combined',
-  },
-  {
-    id: 'toggleGeometryCognition',
-    titleAr: 'الإدراك الرياضي للبوكسات ودراسة التقاطعات',
-    titleEn: 'Mathematical Box Topology & Intersection Study',
-    category: 'الشبكة والعرض الهندسي',
-    description: 'تحليل طوبولوجيا أوجه البوكسات، المعادلات الهندسية، وفحص التقاطعات وفصلها رياضياً',
-    icon: 'fa-cubes-stacked',
-  },
-];
-
-export const DEFAULT_SHORTCUT_BINDINGS: Record<ShortcutActionId, ShortcutBinding> = {
-  importDxf: { code: 'KeyI', keyLabel: 'I', alt: true },
-  runNesting: { code: 'KeyN', keyLabel: 'N', alt: true },
-  openMaterialLibrary: { code: 'KeyM', keyLabel: 'M', alt: true },
-  openHalftoneLab: { code: 'KeyH', keyLabel: 'H', alt: true },
-  runQuickPack: { code: 'KeyP', keyLabel: 'P', alt: true },
-  generateShape: { code: 'KeyG', keyLabel: 'G', alt: true },
-  focusSelected: { code: 'KeyZ', keyLabel: 'Z' },
-  fitSheet: { code: 'KeyF', keyLabel: 'F' },
-  centerSelectedOnSheet: { code: 'KeyC', keyLabel: 'C' },
-  duplicateSelected: { code: 'KeyD', keyLabel: 'D', ctrl: true },
-  rotateSelected90: { code: 'KeyR', keyLabel: 'R' },
-  rotateSelected45: { code: 'KeyE', keyLabel: 'E' },
-  mirrorHorizontal: { code: 'KeyM', keyLabel: 'M' },
-  mirrorVertical: { code: 'KeyV', keyLabel: 'V' },
-  lockSelected: { code: 'KeyL', keyLabel: 'L' },
-  cycleGridStyle: { code: 'KeyG', keyLabel: 'G' },
-  toggleSmartSnap: { code: 'KeyS', keyLabel: 'S' },
-  toggleRulers: { code: 'KeyU', keyLabel: 'U' },
-  toggleGeometryCognition: { code: 'KeyI', keyLabel: 'I' },
-  toggleToolpath: { code: 'KeyT', keyLabel: 'T', alt: true },
-  exportSvg: { code: 'KeyS', keyLabel: 'S', alt: true },
-  exportDxf: { code: 'KeyD', keyLabel: 'D', alt: true },
-};
-
-export function formatShortcutBadge(binding?: ShortcutBinding): string {
-  if (!binding || !binding.code) return 'غير معين';
-  const parts: string[] = [];
-  if (binding.ctrl) parts.push('Ctrl');
-  if (binding.alt) parts.push('Alt');
-  if (binding.shift) parts.push('Shift');
-  parts.push(binding.keyLabel || binding.code.replace(/^Key|^Digit/, ''));
-  return parts.join(' + ');
-}
-
-function loadSavedShortcutBindings(): Record<ShortcutActionId, ShortcutBinding> {
-  try {
-    const raw = localStorage.getItem(SHORTCUTS_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_SHORTCUT_BINDINGS };
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return { ...DEFAULT_SHORTCUT_BINDINGS };
-    const merged: Record<ShortcutActionId, ShortcutBinding> = { ...DEFAULT_SHORTCUT_BINDINGS };
-    (Object.keys(DEFAULT_SHORTCUT_BINDINGS) as ShortcutActionId[]).forEach((k) => {
-      if (parsed[k] && typeof parsed[k].code === 'string') {
-        merged[k] = {
-          code: parsed[k].code,
-          keyLabel: String(parsed[k].keyLabel || parsed[k].code.replace(/^Key|^Digit/, '')),
-          ctrl: Boolean(parsed[k].ctrl),
-          shift: Boolean(parsed[k].shift),
-          alt: Boolean(parsed[k].alt),
-        };
-      }
-    });
-    return merged;
-  } catch {
-    return { ...DEFAULT_SHORTCUT_BINDINGS };
-  }
-}
-
-function saveShortcutBindings(bindings: Record<ShortcutActionId, ShortcutBinding>): void {
-  try {
-    localStorage.setItem(SHORTCUTS_STORAGE_KEY, JSON.stringify(bindings));
-  } catch {
-    // Ignore storage errors
-  }
-}
-
-export interface CanvasGuideLine {
-  id: string;
-  axis: 'x' | 'y';
-  pos: number;
-  mm: number;
-  isCenterLine?: boolean;
-  label?: string;
-}
-
-export function ensureCenterLineGuides(
-  existingGuides: CanvasGuideLine[] = [],
-  toleranceMm = 0.2
-): CanvasGuideLine[] {
-  const safeGuides = Array.isArray(existingGuides) ? existingGuides : [];
-  const hasVerticalCenterLine = safeGuides.some(
-    (g) => g.axis === 'x' && (g.isCenterLine || Math.abs(g.mm) < toleranceMm)
-  );
-  const hasHorizontalCenterLine = safeGuides.some(
-    (g) => g.axis === 'y' && (g.isCenterLine || Math.abs(g.mm) < toleranceMm)
-  );
-
-  if (hasVerticalCenterLine && hasHorizontalCenterLine) {
-    return safeGuides;
-  }
-
-  const nextGuides = [...safeGuides];
-
-  if (!hasVerticalCenterLine) {
-    nextGuides.push({
-      id: 'center-line-vertical-x',
-      axis: 'x',
-      pos: 0,
-      mm: 0,
-      isCenterLine: true,
-      label: 'Center-Line V',
-    });
-  }
-
-  if (!hasHorizontalCenterLine) {
-    nextGuides.push({
-      id: 'center-line-horizontal-y',
-      axis: 'y',
-      pos: 0,
-      mm: 0,
-      isCenterLine: true,
-      label: 'Center-Line H',
-    });
-  }
-
-  return nextGuides;
-}
+// CanvasGuideLine & ensureCenterLineGuides extracted to ./app/types
 
 const MATERIAL_STORAGE_KEY = 'axis_lab_material_presets_v1';
 const WORKSPACE_STORAGE_KEY = 'axis_lab_workspace_state_v2';
@@ -717,241 +331,7 @@ function computeSvgFingerprint(svg?: string): string {
   return `${len}_${(h >>> 0).toString(36)}`;
 }
 
-interface SpawnRectBox {
-  left: number;
-  right: number;
-  top: number;
-  bottom: number;
-  cx: number;
-  cy: number;
-  w: number;
-  h: number;
-}
-
-function getItemAxisAlignedBoxPx(
-  item: Pick<CanvasItem, 'widthMm' | 'heightMm' | 'rotation' | 'scale' | 'scaleX' | 'scaleY'>,
-  xPos: number,
-  yPos: number,
-  scalePx: number
-): SpawnRectBox {
-  const sx = Math.max(0.05, Number(item.scaleX ?? item.scale ?? 1) || 1);
-  const sy = Math.max(0.05, Number(item.scaleY ?? item.scale ?? 1) || 1);
-  const baseW = Math.max(16, (Number(item.widthMm) || 40) * sx * scalePx);
-  const baseH = Math.max(16, (Number(item.heightMm) || 40) * sy * scalePx);
-  const rad = ((Number(item.rotation) || 0) * Math.PI) / 180;
-  const cosA = Math.abs(Math.cos(rad));
-  const sinA = Math.abs(Math.sin(rad));
-  const w = Math.max(16, baseW * cosA + baseH * sinA);
-  const h = Math.max(16, baseW * sinA + baseH * cosA);
-  return {
-    left: xPos - w / 2,
-    right: xPos + w / 2,
-    top: yPos - h / 2,
-    bottom: yPos + h / 2,
-    cx: xPos,
-    cy: yPos,
-    w,
-    h,
-  };
-}
-
-function rectsOverlapWithGap(a: SpawnRectBox, b: SpawnRectBox, gapPx: number): boolean {
-  return (
-    a.left < b.right + gapPx - 0.25 &&
-    a.right > b.left - gapPx + 0.25 &&
-    a.top < b.bottom + gapPx - 0.25 &&
-    a.bottom > b.top - gapPx + 0.25
-  );
-}
-
-function findNonOverlappingSpawnClusterOffset(
-  existingItems: CanvasItem[],
-  movingItems: Array<Pick<CanvasItem, 'x' | 'y' | 'widthMm' | 'heightMm' | 'rotation' | 'scale' | 'scaleX' | 'scaleY'>>,
-  sheetWidthMm: number,
-  sheetHeightMm: number,
-  marginMm: number,
-  gapMm: number,
-  preferOrigin = false
-): { dx: number; dy: number; placedInsideSheet: boolean; hasCollision: boolean } {
-  const scalePx = getCanvasPixelsPerMm(sheetWidthMm, sheetHeightMm);
-  const halfSheetW = (sheetWidthMm * scalePx) / 2;
-  const halfSheetH = (sheetHeightMm * scalePx) / 2;
-  const marginPx = Math.max(0, marginMm * scalePx);
-  const gapPx = Math.max(2, gapMm * scalePx);
-  const minX = -halfSheetW + marginPx;
-  const maxX = halfSheetW - marginPx;
-  const minY = -halfSheetH + marginPx;
-  const maxY = halfSheetH - marginPx;
-
-  const existingBoxes = existingItems.map((it) =>
-    getItemAxisAlignedBoxPx(it, it.x, it.y, scalePx)
-  );
-  const movingBoxes = movingItems.map((it) =>
-    getItemAxisAlignedBoxPx(it, it.x, it.y, scalePx)
-  );
-
-  if (movingBoxes.length === 0) {
-    return { dx: 0, dy: 0, placedInsideSheet: true, hasCollision: false };
-  }
-
-  let clusterLeft = Infinity;
-  let clusterRight = -Infinity;
-  let clusterTop = Infinity;
-  let clusterBottom = -Infinity;
-  for (const b of movingBoxes) {
-    if (b.left < clusterLeft) clusterLeft = b.left;
-    if (b.right > clusterRight) clusterRight = b.right;
-    if (b.top < clusterTop) clusterTop = b.top;
-    if (b.bottom > clusterBottom) clusterBottom = b.bottom;
-  }
-  const clusterW = clusterRight - clusterLeft;
-  const clusterH = clusterBottom - clusterTop;
-
-  const fitsInSheet = (dx: number, dy: number): boolean =>
-    clusterLeft + dx >= minX - 0.5 &&
-    clusterRight + dx <= maxX + 0.5 &&
-    clusterTop + dy >= minY - 0.5 &&
-    clusterBottom + dy <= maxY + 0.5;
-
-  const hitsExisting = (dx: number, dy: number): boolean => {
-    for (let i = 0; i < movingBoxes.length; i++) {
-      const m = movingBoxes[i];
-      const moved: SpawnRectBox = {
-        left: m.left + dx,
-        right: m.right + dx,
-        top: m.top + dy,
-        bottom: m.bottom + dy,
-        cx: m.cx + dx,
-        cy: m.cy + dy,
-        w: m.w,
-        h: m.h,
-      };
-      for (let j = 0; j < existingBoxes.length; j++) {
-        if (rectsOverlapWithGap(moved, existingBoxes[j], gapPx)) {
-          return true;
-        }
-      }
-    }
-    return false;
-  };
-
-  if (existingBoxes.length === 0 && fitsInSheet(0, 0)) {
-    return { dx: 0, dy: 0, placedInsideSheet: true, hasCollision: false };
-  }
-
-  if (!preferOrigin) {
-    // Try immediate neighbors around the original cluster first (Right, Above, Left, Below, Diagonals)
-    const stepX = clusterW + gapPx;
-    const stepY = clusterH + gapPx;
-    const directCandidates: Array<[number, number]> = [
-      [stepX, 0],
-      [0, -stepY],
-      [-stepX, 0],
-      [0, stepY],
-      [stepX, -stepY],
-      [-stepX, -stepY],
-      [stepX, stepY],
-      [-stepX, stepY],
-      [stepX * 2, 0],
-      [0, -stepY * 2],
-    ];
-    for (const [dx, dy] of directCandidates) {
-      const rdx = Math.round(dx * 10) / 10;
-      const rdy = Math.round(dy * 10) / 10;
-      if (fitsInSheet(rdx, rdy) && !hitsExisting(rdx, rdy)) {
-        return { dx: rdx, dy: rdy, placedInsideSheet: true, hasCollision: false };
-      }
-    }
-  } else if (fitsInSheet(0, 0) && !hitsExisting(0, 0)) {
-    return { dx: 0, dy: 0, placedInsideSheet: true, hasCollision: false };
-  }
-
-  // Full sheet grid scan (bottom-left -> top-right) with adaptive stride
-  const strideX = Math.max(12, Math.min(Math.max(18, clusterW * 0.5), 48 * scalePx));
-  const strideY = Math.max(12, Math.min(Math.max(18, clusterH * 0.5), 48 * scalePx));
-  const startLeft = minX;
-  const endLeft = maxX - clusterW;
-  const startTop = maxY - clusterH;
-  const endTop = minY;
-
-  if (endLeft >= startLeft && startTop >= endTop) {
-    let iterations = 0;
-    const maxIterations = 2400;
-    for (let top = startTop; top >= endTop - 0.5 && iterations < maxIterations; top -= strideY) {
-      const clampedTop = Math.max(top, endTop);
-      for (let left = startLeft; left <= endLeft + 0.5 && iterations < maxIterations; left += strideX) {
-        const clampedLeft = Math.min(left, endLeft);
-        iterations += 1;
-        const dx = Math.round((clampedLeft - clusterLeft) * 10) / 10;
-        const dy = Math.round((clampedTop - clusterTop) * 10) / 10;
-        if (!hitsExisting(dx, dy)) {
-          return { dx, dy, placedInsideSheet: true, hasCollision: false };
-        }
-      }
-    }
-
-    // Second pass: snap tightly to right/above edges of existing parts (bottom-aligned)
-    for (let i = 0; i < existingBoxes.length; i++) {
-      const ex = existingBoxes[i];
-      const snapCandidates: Array<[number, number]> = [
-        [ex.right + gapPx - clusterLeft, ex.bottom - clusterH - clusterTop],
-        [ex.left - clusterLeft, ex.top - gapPx - clusterH - clusterTop],
-        [ex.left - gapPx - clusterW - clusterLeft, ex.bottom - clusterH - clusterTop],
-        [ex.left - clusterLeft, ex.bottom + gapPx - clusterTop],
-      ];
-      for (const [dx, dy] of snapCandidates) {
-        const rdx = Math.round(dx * 10) / 10;
-        const rdy = Math.round(dy * 10) / 10;
-        if (fitsInSheet(rdx, rdy) && !hitsExisting(rdx, rdy)) {
-          return { dx: rdx, dy: rdy, placedInsideSheet: true, hasCollision: false };
-        }
-      }
-    }
-  }
-
-  // Fallback: place neatly offset inside sheet bounds if sheet is completely full
-  const nudgeStep = Math.max(10, Math.min(28, gapPx * 1.5));
-  const fallbackIdx = (existingItems.length % 8) + 1;
-  let fdx = fallbackIdx * nudgeStep;
-  let fdy = fallbackIdx * nudgeStep;
-  if (!fitsInSheet(fdx, fdy)) {
-    const clampedLeft = Math.max(minX, Math.min(maxX - clusterW, clusterLeft + (fallbackIdx % 4) * nudgeStep));
-    const clampedTop = Math.max(minY, Math.min(maxY - clusterH, clusterTop + (fallbackIdx % 4) * nudgeStep));
-    fdx = Math.round((clampedLeft - clusterLeft) * 10) / 10;
-    fdy = Math.round((clampedTop - clusterTop) * 10) / 10;
-  }
-  return {
-    dx: Math.round(fdx * 10) / 10,
-    dy: Math.round(fdy * 10) / 10,
-    placedInsideSheet: fitsInSheet(fdx, fdy),
-    hasCollision: true,
-  };
-}
-
-function findNonOverlappingSpawnPosition(
-  existingItems: CanvasItem[],
-  newItem: Pick<CanvasItem, 'widthMm' | 'heightMm' | 'rotation' | 'scale' | 'scaleX' | 'scaleY'>,
-  sheetWidthMm: number,
-  sheetHeightMm: number,
-  marginMm: number,
-  gapMm: number
-): { x: number; y: number; placedInsideSheet: boolean; hasCollision: boolean } {
-  const pxScale = getCanvasPixelsPerMm(sheetWidthMm, sheetHeightMm);
-  const res = findFreePlacementPosition(existingItems, newItem, {
-    sheetWidthMm,
-    sheetHeightMm,
-    pxPerMm: pxScale,
-    marginMm: Math.max(10, Number(marginMm) || 10),
-    gapMm: Math.max(10, Number(gapMm) || 10),
-    sheetGapMm: MULTI_SHEET_GAP_MM,
-  });
-  return {
-    x: res.x,
-    y: res.y,
-    placedInsideSheet: res.placedInsideSheet,
-    hasCollision: res.hasCollision,
-  };
-}
+// Spawn box & placement helpers extracted to ./app/viewportHelpers
 
 function getRootOperationId(id: string): string {
   return String(id || '').replace(/(?:_part_\d+(?:_\d+)?)+$/, '');
@@ -10173,392 +9553,44 @@ export default function App() {
       {activeTab === 'workspace' && (
         <div className="flex-1 grid grid-cols-[292px_1fr_340px] overflow-hidden">
           {/* 1. Right Sidebar (RTL): Engineering Explorer — Tools Registry, Program Archive, Material Library, Batch */}
-          <aside className="bg-[#0E131B] border-l border-[#212C3D] flex flex-col h-full overflow-hidden select-none">
-            <div className="border-b border-[#212C3D] bg-[#0A0E15] grid grid-cols-4">
-              <button
-                type="button"
-                onClick={() => setSidebarMode('tools')}
-                className={`py-2.5 px-1 text-[11px] font-semibold flex items-center justify-center gap-1 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
-                  sidebarMode === 'tools'
-                    ? 'border-[#D98A54] text-[#F1F5F9] bg-[#0E131B]'
-                    : 'border-transparent text-[#8E9CB2] hover:text-[#F1F5F9] hover:bg-[#111824]'
-                }`}
-              >
-                <i className={`fa-solid fa-cubes text-[10px] ${sidebarMode === 'tools' ? 'text-[#D98A54]' : 'text-[#64748B]'}`}></i>
-                <span>الأدوات</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSidebarMode('archive')}
-                className={`py-2.5 px-1 text-[11px] font-semibold flex items-center justify-center gap-1 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
-                  sidebarMode === 'archive'
-                    ? 'border-[#D98A54] text-[#F1F5F9] bg-[#0E131B]'
-                    : 'border-transparent text-[#8E9CB2] hover:text-[#F1F5F9] hover:bg-[#111824]'
-                }`}
-              >
-                <i className={`fa-solid fa-box-archive text-[10px] ${sidebarMode === 'archive' ? 'text-[#D98A54]' : 'text-[#64748B]'}`}></i>
-                <span>الأرشيف</span>
-                {programArchiveItems.length > 0 && (
-                  <span className="font-mono text-[9.5px] tabular-nums text-[#64748B]">
-                    {programArchiveItems.length}
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => setSidebarMode('materials')}
-                className={`py-2.5 px-1 text-[11px] font-semibold flex items-center justify-center gap-1 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
-                  sidebarMode === 'materials'
-                    ? 'border-[#D98A54] text-[#F1F5F9] bg-[#0E131B]'
-                    : 'border-transparent text-[#8E9CB2] hover:text-[#F1F5F9] hover:bg-[#111824]'
-                }`}
-              >
-                <i className={`fa-solid fa-layer-group text-[10px] ${sidebarMode === 'materials' ? 'text-[#D98A54]' : 'text-[#64748B]'}`}></i>
-                <span>الخامات</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSidebarMode('batch')}
-                className={`py-2.5 px-1 text-[11px] font-semibold flex items-center justify-center gap-1 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
-                  sidebarMode === 'batch'
-                    ? 'border-[#D98A54] text-[#F1F5F9] bg-[#0E131B]'
-                    : 'border-transparent text-[#8E9CB2] hover:text-[#F1F5F9] hover:bg-[#111824]'
-                }`}
-              >
-                <i className={`fa-solid fa-gears text-[10px] ${sidebarMode === 'batch' ? 'text-[#D98A54]' : 'text-[#64748B]'}`}></i>
-                <span>الدفعات</span>
-              </button>
-            </div>
-
-            {sidebarMode === 'tools' && (
-              <div className="flex-1 overflow-y-auto">
-                {/* Instant Tool Search & Expand/Collapse Header */}
-                <div className="flex items-center gap-1.5 sticky top-0 z-10 bg-[#0E131B] px-2.5 py-2 border-b border-[#212C3D]">
-                  <div className="relative flex-1">
-                    <i className="fa-solid fa-magnifying-glass absolute right-2.5 top-1/2 -translate-y-1/2 text-[10px] text-[#64748B] pointer-events-none"></i>
-                    <input
-                      type="text"
-                      value={toolSearchQuery}
-                      onChange={(e) => setToolSearchQuery(e.target.value)}
-                      placeholder="بحث في المولدات والأدوات الهندسية..."
-                      className="w-full bg-[#0A0E15] border border-[#212C3D] focus:border-[#D98A54] rounded pr-7 pl-6 py-1.5 text-[11.5px] text-[#F1F5F9] placeholder-[#64748B] focus:outline-none transition-colors"
-                    />
-                    {toolSearchQuery && (
-                      <button
-                        type="button"
-                        onClick={() => setToolSearchQuery('')}
-                        title="مسح البحث"
-                        className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] text-[#9BA8BC] hover:text-[#F1F5F9] cursor-pointer"
-                      >
-                        <i className="fa-solid fa-xmark"></i>
-                      </button>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const allKeys = [...Object.keys(CategoriesConfig), CUSTOM_SAVED_MENU_KEY];
-                      const allExpanded = allKeys.every((k) => expandedCategoryKeys[k]);
-                      const nextState: Record<string, boolean> = {};
-                      allKeys.forEach((k) => {
-                        nextState[k] = !allExpanded;
-                      });
-                      setExpandedCategoryKeys(nextState);
-                    }}
-                    title="فتح أو طي جميع الأقسام بنقرة واحدة"
-                    className="w-7 h-7 rounded bg-[#0A0E15] hover:bg-[#1B2433] border border-[#212C3D] text-[10px] text-[#9BA8BC] hover:text-[#D98A54] transition-colors cursor-pointer flex items-center justify-center shrink-0"
-                  >
-                    <i className="fa-solid fa-bars-staggered"></i>
-                  </button>
-                </div>
-
-                {/* Dedicated Custom Saved Designs Menu Accordion (Pinned Imported Files) */}
-                {(() => {
-                  const normalizedQuery = toolSearchQuery.trim().toLowerCase();
-                  const customPinned = programArchiveItems.filter(
-                    (it) =>
-                      it.pinnedToProgramMenu &&
-                      (it.menuCategoryKey === CUSTOM_SAVED_MENU_KEY ||
-                        !CategoriesConfig[it.menuCategoryKey]) &&
-                      (!normalizedQuery ||
-                        it.name.toLowerCase().includes(normalizedQuery) ||
-                        it.format.toLowerCase().includes(normalizedQuery))
-                  );
-                  if (customPinned.length === 0) return null;
-                  const isExpanded = normalizedQuery
-                    ? true
-                    : expandedCategoryKeys[CUSTOM_SAVED_MENU_KEY] !== false;
-                  return (
-                    <div className="rounded-xl border border-[#D98A54]/50 bg-[#162030] overflow-hidden">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedCategoryKeys((prev) => ({
-                            ...prev,
-                            [CUSTOM_SAVED_MENU_KEY]: prev[CUSTOM_SAVED_MENU_KEY] === false,
-                          }))
-                        }
-                        className="w-full flex items-center justify-between gap-2 px-3 py-2.5 bg-[#111824] hover:bg-[#162030] text-xs font-bold text-[#F1F5F9] transition-colors cursor-pointer"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <i className="fa-solid fa-bookmark text-[#D98A54] w-4 text-center shrink-0"></i>
-                          <span className="truncate text-[#F1F5F9]">قائمة التصاميم المحفوظة</span>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="text-[10px] font-mono tabular-nums text-[#D98A54]">
-                            {customPinned.length}
-                          </span>
-                          <i
-                            className={`fa-solid fa-chevron-down text-[10px] text-[#8B9BB2] transition-transform duration-200 ${
-                              isExpanded ? 'rotate-180 text-[#D98A54]' : ''
-                            }`}
-                          ></i>
-                        </div>
-                      </button>
-                      {isExpanded && (
-                        <div className="p-1.5 space-y-1 border-t border-[#243044]">
-                          {customPinned.map((arch) => (
-                            <div
-                              key={arch.id}
-                              className="w-full px-2 py-1.5 rounded-lg bg-[#111824] hover:bg-[#1E2A3D] border border-[#243044] flex items-center justify-between gap-2"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => handleInsertArchiveItem(arch, false)}
-                                title="إدراج التصميم المحفوظ في اللوح"
-                                className="flex-1 min-w-0 text-right cursor-pointer"
-                              >
-                                <div className="text-xs font-bold text-[#F1F5F9] truncate">
-                                  {arch.name}
-                                </div>
-                                <div className="text-[10px] font-mono tabular-nums text-[#8B9BB2]">
-                                  {arch.format} · {Math.round(arch.widthMm)}×{Math.round(arch.heightMm)}mm
-                                </div>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleEditArchiveItemInStudio(arch)}
-                                title="تعديل في الاستوديو"
-                                className="w-6 h-6 rounded bg-[#0A0F17] hover:text-[#D98A54] text-[#8B9BB2] text-[10px] flex items-center justify-center cursor-pointer shrink-0"
-                              >
-                                <i className="fa-solid fa-pen"></i>
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-
-                {/* Collapsible Category Dropdown Accordions */}
-                {Object.entries(CategoriesConfig).map(([catKey, category]) => {
-                  const normalizedQuery = toolSearchQuery.trim().toLowerCase();
-                  const allToolsEntries = Object.entries(category.tools);
-                  const toolsEntries = normalizedQuery
-                    ? allToolsEntries.filter(
-                        ([tKey, tObj]) =>
-                          tObj.name.toLowerCase().includes(normalizedQuery) ||
-                          tKey.toLowerCase().includes(normalizedQuery) ||
-                          category.title.toLowerCase().includes(normalizedQuery)
-                      )
-                    : allToolsEntries;
-
-                  const pinnedInCat = programArchiveItems.filter(
-                    (it) =>
-                      it.pinnedToProgramMenu &&
-                      it.menuCategoryKey === catKey &&
-                      (!normalizedQuery ||
-                        it.name.toLowerCase().includes(normalizedQuery) ||
-                        it.format.toLowerCase().includes(normalizedQuery))
-                  );
-
-                  if (normalizedQuery && toolsEntries.length === 0 && pinnedInCat.length === 0) {
-                    return null;
-                  }
-
-                  const isCatExpanded = normalizedQuery ? true : Boolean(expandedCategoryKeys[catKey]);
-                  const isCatActive = selectedCategoryKey === catKey;
-
-                  return (
-                    <div
-                      key={catKey}
-                      className={`border-b border-[#212C3D] transition-colors ${
-                        isCatActive ? 'bg-[#111722]' : 'bg-[#0E131B]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedCategoryKeys((prev) => ({
-                            ...prev,
-                            [catKey]: !prev[catKey],
-                          }))
-                        }
-                        className="w-full flex items-center justify-between gap-2 px-3 py-2.5 hover:bg-[#141B26] text-[11.5px] font-semibold font-display transition-colors cursor-pointer"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <i
-                            className={`fa-solid ${category.icon} ${
-                              isCatActive ? 'text-[#D98A54]' : 'text-[#64748B]'
-                            } w-4 text-center text-[11px] shrink-0`}
-                          ></i>
-                          <span className={`truncate ${isCatActive ? 'text-[#F1F5F9]' : 'text-[#B4C0D2]'}`}>
-                            {category.title}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className="text-[10px] font-mono tabular-nums text-[#64748B]">
-                            {toolsEntries.length + pinnedInCat.length}
-                          </span>
-                          <i
-                            className={`fa-solid fa-chevron-down text-[9px] text-[#64748B] transition-transform duration-150 ${
-                              isCatExpanded ? 'rotate-180 text-[#D98A54]' : ''
-                            }`}
-                          ></i>
-                        </div>
-                      </button>
-
-                      {isCatExpanded && (
-                        <div className="px-2 pb-2 pt-0.5 space-y-0.5 bg-[#0A0E15]/60">
-                          {toolsEntries.map(([toolKey, tool]) => {
-                            const isSelected = selectedCategoryKey === catKey && selectedToolKey === toolKey;
-                            return (
-                              <button
-                                key={`${catKey}::${toolKey}`}
-                                type="button"
-                                title={tool.name}
-                                onClick={() => handleSelectTool(catKey, toolKey)}
-                                className={`group w-full text-right px-2.5 py-1.5 rounded-md text-[11px] transition-colors flex items-center justify-between gap-2 cursor-pointer ${
-                                  isSelected
-                                    ? 'bg-[#D98A54]/14 text-[#F1F5F9] border border-[#D98A54]/60 font-semibold'
-                                    : 'text-[#9BA8BC] hover:bg-[#141B26] hover:text-[#F1F5F9] border border-transparent'
-                                }`}
-                              >
-                                <span dir="auto" className="truncate min-w-0 flex-1 text-right">
-                                  {tool.name}
-                                </span>
-                                <span
-                                  className={`text-[9.5px] font-mono tabular-nums shrink-0 transition-opacity ${
-                                    isSelected
-                                      ? 'text-[#D98A54] opacity-100'
-                                      : 'text-[#64748B] opacity-40 group-hover:opacity-100'
-                                  }`}
-                                >
-                                  {tool.params.length}P
-                                </span>
-                              </button>
-                            );
-                          })}
-
-                          {pinnedInCat.map((arch) => (
-                            <div
-                              key={`pinned-${arch.id}`}
-                              className="w-full px-2.5 py-1.5 rounded bg-[#0E131B] hover:bg-[#141B26] border border-[#212C3D] flex items-center justify-between gap-2"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => handleInsertArchiveItem(arch, false)}
-                                title="تصميم محفوظ في هذه القائمة — انقر للإدراج في اللوح"
-                                className="flex-1 min-w-0 text-right flex items-center gap-1.5 cursor-pointer"
-                              >
-                                <i className="fa-solid fa-bookmark text-[10px] text-[#D98A54] shrink-0"></i>
-                                <span className="text-[11.5px] font-semibold text-[#F1F5F9] truncate">
-                                  {arch.name}
-                                </span>
-                              </button>
-                              <span className="text-[9.5px] font-mono tabular-nums text-[#64748B] shrink-0">
-                                {arch.format}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {sidebarMode === 'archive' && (
-              <Suspense
-                fallback={
-                  <div className="p-4 text-xs text-[#9BA8BC] text-center">جارٍ تحميل الأرشيف...</div>
-                }
-              >
-                <ProgramArchivePanel
-                  items={programArchiveItems}
-                  hasSelectedCanvasItem={Boolean(activeCanvasItem)}
-                  onOpenImportStudio={() => handleOpenImportStudio(null)}
-                  onSaveSelectedCanvasItem={handleSaveSelectedCanvasItemToArchive}
-                  onInsertArchiveItem={handleInsertArchiveItem}
-                  onEditArchiveItem={handleEditArchiveItemInStudio}
-                  onTogglePinToMenu={handleToggleArchivePinToMenu}
-                  onChangeMenuCategory={handleChangeArchiveMenuCategory}
-                  onDeleteArchiveItem={handleDeleteArchiveItem}
-                  onImportArchiveBackup={handleImportArchiveBackup}
-                  onPreviewArchiveItem3D={(archiveItem) => {
-                    setPreview3DOverrideItem({
-                      id: archiveItem.id,
-                      name: archiveItem.name,
-                      svg: archiveItem.svg,
-                      x: 0,
-                      y: 0,
-                      widthMm: archiveItem.widthMm || 120,
-                      heightMm: archiveItem.heightMm || 120,
-                      rotation: 0,
-                      scaleX: 1,
-                      scaleY: 1,
-                      thicknessMm: activePreset?.thickness || 3,
-                      toolKey: archiveItem.format || 'ArchiveItem',
-                    });
-                    setBox3DPreviewOpen(true);
-                  }}
-                />
-              </Suspense>
-            )}
-
-            {sidebarMode === 'materials' && (
-              <MaterialLibraryPanel
-                presets={materialPresets}
-                activePresetId={activePresetId}
-                onApplyPreset={handleApplyMaterialPreset}
-                onSavePreset={handleSaveMaterialPreset}
-                onDeletePreset={handleDeleteMaterialPreset}
-                onResetPresets={handleResetMaterialPresets}
-              />
-            )}
-
-            {sidebarMode === 'batch' && (
-              <Suspense
-                fallback={
-                  <div className="p-4 text-xs text-[#9BA8BC] text-center">جارٍ تحميل المعالج الدفعي...</div>
-                }
-              >
-                <BatchProcessorPanel
-                  materialPresets={materialPresets}
-                  activePresetId={activePresetId}
-                  onSelectPresetId={(id) => {
-                    const found = materialPresets.find((p) => p.id === id);
-                    if (found) handleApplyMaterialPreset(found);
-                  }}
-                  canvasItems={canvasItems}
-                  selectedItemIds={selectedItemIds}
-                  currentToolKey={selectedToolKey}
-                  currentParamValues={paramValues}
-                  fastPackHeuristic={Boolean(nestingConfig.fastPackHeuristic)}
-                  onToggleFastPackHeuristic={(enabled) =>
-                    setNestingConfig((prev) => ({
-                      ...prev,
-                      fastPackHeuristic: enabled,
-                      fastNesting: enabled,
-                    }))
-                  }
-                  onCommitBatchToCanvas={handleCommitBatchToCanvas}
-                />
-              </Suspense>
-            )}
-          </aside>
+          <ExplorerSidebar
+            sidebarMode={sidebarMode}
+            setSidebarMode={setSidebarMode}
+            toolSearchQuery={toolSearchQuery}
+            setToolSearchQuery={setToolSearchQuery}
+            expandedCategoryKeys={expandedCategoryKeys}
+            setExpandedCategoryKeys={setExpandedCategoryKeys}
+            selectedCategoryKey={selectedCategoryKey}
+            selectedToolKey={selectedToolKey}
+            onSelectTool={handleSelectTool}
+            programArchiveItems={programArchiveItems}
+            activeCanvasItem={activeCanvasItem}
+            onOpenImportStudio={() => handleOpenImportStudio(null)}
+            onSaveSelectedCanvasItemToArchive={handleSaveSelectedCanvasItemToArchive}
+            onInsertArchiveItem={handleInsertArchiveItem}
+            onEditArchiveItemInStudio={handleEditArchiveItemInStudio}
+            onToggleArchivePinToMenu={handleToggleArchivePinToMenu}
+            onChangeArchiveMenuCategory={handleChangeArchiveMenuCategory}
+            onDeleteArchiveItem={handleDeleteArchiveItem}
+            onImportArchiveBackup={handleImportArchiveBackup}
+            onPreviewArchiveItem3D={(override) => {
+              setPreview3DOverrideItem(override);
+              setBox3DPreviewOpen(true);
+            }}
+            materialPresets={materialPresets}
+            activePresetId={activePresetId}
+            activePreset={activePreset}
+            onApplyMaterialPreset={handleApplyMaterialPreset}
+            onSaveMaterialPreset={handleSaveMaterialPreset}
+            onDeleteMaterialPreset={handleDeleteMaterialPreset}
+            onResetMaterialPresets={handleResetMaterialPresets}
+            canvasItems={canvasItems}
+            selectedItemIds={selectedItemIds}
+            paramValues={paramValues}
+            nestingConfig={nestingConfig}
+            setNestingConfig={setNestingConfig}
+            onCommitBatchToCanvas={handleCommitBatchToCanvas}
+          />
 
           {/* 2. Center Area: Interactive Canvas Viewer (Vector CAD Viewport) */}
           <main className="flex flex-col bg-[#0A0F17] overflow-hidden relative">
@@ -10983,273 +10015,29 @@ export default function App() {
                 />
               )}
               {/* Visual Ruler System (Top Horizontal & Left Vertical Millimeter Rulers with Click-to-Add Guides) */}
-              {showRulers && (() => {
-                const rulerThickness = 26;
-                const centerScreenX = viewportSize.width / 2 + pan.x;
-                const centerScreenY = viewportSize.height / 2 + pan.y;
-                const effectivePxPerMm = pxPerMm * zoom;
-                const majorStepMm =
-                  effectivePxPerMm >= 3.2
-                    ? 20
-                    : effectivePxPerMm >= 1.5
-                    ? 50
-                    : effectivePxPerMm >= 0.7
-                    ? 100
-                    : 200;
-                const mediumStepMm = majorStepMm / 2;
-                const minorStepMm = majorStepMm / 10;
-
-                const originScreenX = centerScreenX - (sheetWidthPx * zoom) / 2;
-                const originScreenY = centerScreenY + (sheetHeightPx * zoom) / 2;
-                const minMmX = Math.floor(((rulerThickness - originScreenX) / effectivePxPerMm) / minorStepMm) * minorStepMm;
-                const maxMmX = Math.ceil(((viewportSize.width - originScreenX) / effectivePxPerMm) / minorStepMm) * minorStepMm;
-                const minMmY = Math.floor(((originScreenY - viewportSize.height) / effectivePxPerMm) / minorStepMm) * minorStepMm;
-                const maxMmY = Math.ceil(((originScreenY - rulerThickness) / effectivePxPerMm) / minorStepMm) * minorStepMm;
-
-                const hTicks: { mm: number; screenX: number; isMajor: boolean; isMedium: boolean }[] = [];
-                for (let mm = minMmX; mm <= maxMmX; mm += minorStepMm) {
-                  const roundedMm = Math.round(mm * 10) / 10;
-                  const screenX = originScreenX + roundedMm * effectivePxPerMm;
-                  if (screenX < rulerThickness || screenX > viewportSize.width) continue;
-                  const isMajor = Math.abs(roundedMm % majorStepMm) < 0.01;
-                  const isMedium = !isMajor && Math.abs(roundedMm % mediumStepMm) < 0.01;
-                  hTicks.push({ mm: roundedMm, screenX, isMajor, isMedium });
-                }
-
-                const vTicks: { mm: number; screenY: number; isMajor: boolean; isMedium: boolean }[] = [];
-                for (let mm = minMmY; mm <= maxMmY; mm += minorStepMm) {
-                  const roundedMm = Math.round(mm * 10) / 10;
-                  const screenY = originScreenY - roundedMm * effectivePxPerMm;
-                  if (screenY < rulerThickness || screenY > viewportSize.height) continue;
-                  const isMajor = Math.abs(roundedMm % majorStepMm) < 0.01;
-                  const isMedium = !isMajor && Math.abs(roundedMm % mediumStepMm) < 0.01;
-                  vTicks.push({ mm: roundedMm, screenY, isMajor, isMedium });
-                }
-
-                return (
-                  <>
-                    {/* Top-Left Origin Corner Box (mm — Origin (0,0) = Bottom-Left Sheet Corner) */}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (e.shiftKey) {
-                          handleClearUserGuides();
-                        } else {
-                          handleAddCenteredGuides();
-                        }
-                      }}
-                      title="نقطة الأصل (0,0) في الزاوية السفلى اليسار للوح | انقر لإضافة محاور المركز | Shift+Click لمسح الإرشادات"
-                      style={{ width: `${rulerThickness}px`, height: `${rulerThickness}px` }}
-                      className="absolute top-0 left-0 z-40 bg-[#0E1218] border-b border-r border-[#333D4F] flex items-center justify-center text-[9px] font-mono font-extrabold text-[#E59462] hover:bg-[#19202B] hover:text-[#F8FAFC] cursor-pointer"
-                    >
-                      mm
-                    </button>
-
-                    {/* Top Horizontal Ruler (Click anywhere to add Vertical X Guide Line) */}
-                    <div
-                      onMouseDown={
-                        (e) => {
-                          if (e.button === 0) handleAddGuideFromRuler('x', e);
-                        }
-                      }
-                      title="انقر في أي موضع على المسطرة العلوية لإضافة خط إرشاد عمودي (X Guide) — اضغط Shift للتقريب كل 5 مم"
-                      style={{
-                        left: `${rulerThickness}px`,
-                        height: `${rulerThickness}px`,
-                        width: `calc(100% - ${rulerThickness}px)`,
-                      }}
-                      className="absolute top-0 z-30 bg-[#0E1218]/96 border-b border-[#333D4F] cursor-col-resize overflow-hidden"
-                    >
-                      <svg className="w-full h-full block pointer-events-none">
-                        {/* Sheet Width Span Highlight on Top Ruler */}
-                        {showSheetOverlay && (
-                          <rect
-                            x={centerScreenX - (sheetWidthPx * zoom) / 2 - rulerThickness}
-                            y={0}
-                            width={sheetWidthPx * zoom}
-                            height={rulerThickness}
-                            fill="rgba(224, 145, 98, 0.12)"
-                          />
-                        )}
-                        {hTicks.map((t, idx) => {
-                          const x = t.screenX - rulerThickness;
-                          const tickH = t.isMajor ? 11 : t.isMedium ? 7 : 4;
-                          return (
-                            <g key={idx}>
-                              <line
-                                x1={x}
-                                y1={rulerThickness - tickH}
-                                x2={x}
-                                y2={rulerThickness}
-                                stroke={
-                                  t.mm === 0
-                                    ? '#E59462'
-                                    : t.isMajor
-                                    ? '#CBD5E1'
-                                    : t.isMedium
-                                    ? '#7B879B'
-                                    : '#3D4859'
-                                }
-                                strokeWidth={t.mm === 0 ? 1.6 : 1}
-                              />
-                              {t.isMajor && (
-                                <text
-                                  x={x + 3}
-                                  y={10}
-                                  fill={t.mm === 0 ? '#F3A87A' : '#F1F5F9'}
-                                  fontSize="9"
-                                  fontFamily="monospace"
-                                  fontWeight={t.mm === 0 ? 'bold' : '600'}
-                                >
-                                  {t.mm}
-                                </text>
-                              )}
-                            </g>
-                          );
-                        })}
-                        {/* Active Vertical Guide Markers on Top Ruler */}
-                        {showAxes &&
-                          userGuides
-                            .filter((g) => g.axis === 'x')
-                            .map((g) => {
-                              const gx = centerScreenX + g.pos * zoom - rulerThickness;
-                              return (
-                                <polygon
-                                  key={g.id}
-                                  points={`${gx - 4},${rulerThickness - 7} ${gx + 4},${rulerThickness - 7} ${gx},${rulerThickness}`}
-                                  fill="#E59462"
-                                />
-                              );
-                            })}
-                        {/* Live Cursor X Hairline on Top Ruler (Direct DOM Ref — zero React re-renders) */}
-                        <line
-                          ref={cursorTickXRef}
-                          x1={0}
-                          y1={0}
-                          x2={0}
-                          y2={rulerThickness}
-                          stroke="#F3A87A"
-                          strokeWidth="1.6"
-                          style={{ opacity: 0 }}
-                        />
-                      </svg>
-                    </div>
-
-                    {/* Left Vertical Ruler (Click anywhere to add Horizontal Y Guide Line) */}
-                    <div
-                      onMouseDown={
-                        (e) => {
-                          if (e.button === 0) handleAddGuideFromRuler('y', e);
-                        }
-                      }
-                      title="انقر في أي موضع على المسطرة الجانبية لإضافة خط إرشاد أفقي (Y Guide) — اضغط Shift للتقريب كل 5 مم"
-                      style={{
-                        top: `${rulerThickness}px`,
-                        width: `${rulerThickness}px`,
-                        height: `calc(100% - ${rulerThickness}px)`,
-                      }}
-                      className="absolute left-0 z-30 bg-[#0E1218]/96 border-r border-[#333D4F] cursor-row-resize overflow-hidden"
-                    >
-                      <svg className="w-full h-full block pointer-events-none">
-                        {/* Sheet Height Span Highlight on Left Ruler */}
-                        {showSheetOverlay && (
-                          <rect
-                            x={0}
-                            y={centerScreenY - (sheetHeightPx * zoom) / 2 - rulerThickness}
-                            width={rulerThickness}
-                            height={sheetHeightPx * zoom}
-                            fill="rgba(224, 145, 98, 0.12)"
-                          />
-                        )}
-                        {vTicks.map((t, idx) => {
-                          const y = t.screenY - rulerThickness;
-                          const tickW = t.isMajor ? 11 : t.isMedium ? 7 : 4;
-                          return (
-                            <g key={idx}>
-                              <line
-                                x1={rulerThickness - tickW}
-                                y1={y}
-                                x2={rulerThickness}
-                                y2={y}
-                                stroke={
-                                  t.mm === 0
-                                    ? '#E59462'
-                                    : t.isMajor
-                                    ? '#CBD5E1'
-                                    : t.isMedium
-                                    ? '#7B879B'
-                                    : '#3D4859'
-                                }
-                                strokeWidth={t.mm === 0 ? 1.6 : 1}
-                              />
-                              {t.isMajor && (
-                                <text
-                                  x={9}
-                                  y={y - 3}
-                                  fill={t.mm === 0 ? '#F3A87A' : '#F1F5F9'}
-                                  fontSize="9"
-                                  fontFamily="monospace"
-                                  fontWeight={t.mm === 0 ? 'bold' : '600'}
-                                  transform={`rotate(-90, 9, ${y - 3})`}
-                                >
-                                  {t.mm}
-                                </text>
-                              )}
-                            </g>
-                          );
-                        })}
-                        {/* Active Horizontal Guide Markers on Left Ruler */}
-                        {showAxes &&
-                          userGuides
-                            .filter((g) => g.axis === 'y')
-                            .map((g) => {
-                              const gy = centerScreenY + g.pos * zoom - rulerThickness;
-                              return (
-                                <polygon
-                                  key={g.id}
-                                  points={`${rulerThickness - 7},${gy - 4} ${rulerThickness - 7},${gy + 4} ${rulerThickness},${gy}`}
-                                  fill="#E59462"
-                                />
-                              );
-                            })}
-                        {/* Live Cursor Y Hairline on Left Ruler */}
-                        <line
-                          ref={cursorTickYRef}
-                          x1={0}
-                          y1={0}
-                          x2={rulerThickness}
-                          y2={0}
-                          stroke="#F3A87A"
-                          strokeWidth="1.6"
-                          style={{ opacity: 0 }}
-                        />
-                      </svg>
-                    </div>
-
-                    {/* Live Cursor Coordinates Capsule (Top-Right of Canvas — Direct DOM Ref) */}
-                    <div
-                      ref={cursorChipRef}
-                      dir="ltr"
-                      style={{ opacity: 0, transition: 'opacity 120ms ease-out' }}
-                      className="cad-elevated-overlay absolute top-8 right-3 z-30 pointer-events-none bg-[#05070B] border-[1.5px] border-[#94A3B8] px-2.5 py-1 rounded-md text-[10.5px] font-mono tabular-nums text-[#FFFFFF] flex items-center gap-2"
-                    >
-                      <span ref={cursorChipXRef} className="text-[#F8B488] font-extrabold">
-                        X: +0.0 mm
-                      </span>
-                      <span className="text-[#64748B]">|</span>
-                      <span ref={cursorChipYRef} className="text-[#FFFFFF] font-extrabold">
-                        Y: +0.0 mm
-                      </span>
-                      {smartSnapEnabled && isAltSnapOverridden && (
-                        <span className="px-1.5 py-0.5 rounded bg-[#F5A46E] text-[#05070B] text-[9px] font-extrabold">
-                          ALT: FREE
-                        </span>
-                      )}
-                    </div>
-                  </>
-                );
-              })()}
+              {showRulers && (
+                <CanvasRulers
+                  viewportSize={viewportSize}
+                  pan={pan}
+                  zoom={zoom}
+                  pxPerMm={pxPerMm}
+                  sheetWidthPx={sheetWidthPx}
+                  sheetHeightPx={sheetHeightPx}
+                  showSheetOverlay={showSheetOverlay}
+                  showAxes={showAxes}
+                  userGuides={userGuides}
+                  smartSnapEnabled={smartSnapEnabled}
+                  isAltSnapOverridden={isAltSnapOverridden}
+                  cursorTickXRef={cursorTickXRef}
+                  cursorTickYRef={cursorTickYRef}
+                  cursorChipRef={cursorChipRef}
+                  cursorChipXRef={cursorChipXRef}
+                  cursorChipYRef={cursorChipYRef}
+                  onAddGuideFromRuler={handleAddGuideFromRuler}
+                  onAddCenteredGuides={handleAddCenteredGuides}
+                  onClearUserGuides={handleClearUserGuides}
+                />
+              )}
 
               {/* Magnetic Smart Snap Visual Lock Feedback Indicator */}
               {(isAltSnapOverridden || (isDraggingCanvasItem && smartSnapEnabled && activeSnapGuides.length > 0)) && (
@@ -12960,7 +11748,7 @@ export default function App() {
           </main>
 
           {/* 3. Left Sidebar (RTL): Dynamic Parameters Panel linked to Material Presets */}
-          <DynamicParamsForm
+          <InspectorSidebar
             toolName={currentTool.name}
             engineName={currentTool.engine}
             paramsSchema={currentTool.params}

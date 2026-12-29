@@ -696,9 +696,7 @@ function buildFinalSvgAndDxf(
     )
     .join('\n');
 
-  const fontImport = googleFontFamilyParam
-    ? `@import url('https://fonts.googleapis.com/css2?family=${googleFontFamilyParam}&amp;display=swap'); `
-    : '';
+  const fontImport = '';
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${vbX.toFixed(2)} ${vbY.toFixed(2)} ${vbW.toFixed(2)} ${vbH.toFixed(2)}" width="${Math.round(vbW)}mm" height="${Math.round(vbH)}mm">
     <defs><style>${fontImport}path, rect, circle, ellipse, polygon, polyline, line { vector-effect: non-scaling-stroke; stroke-width: 0.5px; fill: none; }</style></defs>

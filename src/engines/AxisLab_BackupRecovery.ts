@@ -3,6 +3,7 @@ import {
   bulkImportProgramArchiveItems,
   loadProgramArchiveItems,
 } from './AxisLab_ArchiveStore';
+import { migrateBackupPayload } from './AxisLab_Migrations';
 
 export const BACKUP_FORMAT_ID = 'AxisLab_FullBackup';
 export const BACKUP_SCHEMA_VERSION = 1;
@@ -156,9 +157,12 @@ export function parseAndValidateBackupJson(rawText: string): ParsedBackupValidat
       };
     }
 
+    const migratedObj = migrateBackupPayload(obj).data;
     const workspace =
-      obj.workspace && typeof obj.workspace === 'object' && !Array.isArray(obj.workspace)
-        ? (obj.workspace as Record<string, unknown>)
+      migratedObj.workspace &&
+      typeof migratedObj.workspace === 'object' &&
+      !Array.isArray(migratedObj.workspace)
+        ? (migratedObj.workspace as Record<string, unknown>)
         : null;
     const nestingConfig =
       obj.nestingConfig &&

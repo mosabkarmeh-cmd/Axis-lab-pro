@@ -4,6 +4,7 @@ import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { OfflineIndicator } from './components/PWAControls.tsx';
 import { markSessionCleanShutdown } from './engines/AxisLab_BackupRecovery.ts';
+import { APP_MANIFEST } from './config/appManifest.ts';
 import '@fortawesome/fontawesome-free/css/all.min.css';
 import './index.css';
 
@@ -91,7 +92,10 @@ if (typeof document !== 'undefined') {
   );
 }
 
-createRoot(document.getElementById('root')!).render(
+const rootEl = document.getElementById('root')!;
+rootEl.setAttribute('data-app-version', APP_MANIFEST.version);
+
+createRoot(rootEl).render(
   <ErrorBoundary>
     <App />
     <OfflineIndicator />

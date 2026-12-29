@@ -5,11 +5,14 @@
  * Fallback store: localStorage (compact quota-safe snapshot on QuotaExceededError).
  */
 
+import { APP_MANIFEST } from '../config/appManifest';
+import { migrateWorkspaceState } from './AxisLab_Migrations';
+
 export const WORKSPACE_IDB_NAME = 'axislab_workspace_db_v1';
 export const WORKSPACE_IDB_STORE = 'snapshots';
 export const WORKSPACE_IDB_KEY = 'active_workspace';
 export const WORKSPACE_LS_KEY = 'axis_lab_workspace_state_v2';
-export const WORKSPACE_SCHEMA_VERSION = 3;
+export const WORKSPACE_SCHEMA_VERSION = APP_MANIFEST.workspaceSchemaVersion;
 
 export const CUSTOM_ITEM_PROPS = [
   'id',
@@ -206,8 +209,18 @@ export function serializeWorkspaceSnapshot(input: Partial<WorkspaceSnapshot>): W
  */
 export function deserializeWorkspaceSnapshot(raw: any): WorkspaceSnapshot | null {
   if (!raw || typeof raw !== 'object') return null;
-  if (!Array.isArray(raw.canvasItems)) return null;
-  return serializeWorkspaceSnapshot(raw);
+  if (!Array.isArray(raw.canvasItems) && !Array.isArray(raw.items)) return null;
+  const needsMigration =
+    !Array.isArray(raw.canvasItems) ||
+    Array.isArray(raw.items) ||
+    'sheetCount' in raw ||
+    'viewport' in raw ||
+    (Number.isFinite(Number(raw.schemaVersion)) && Number(raw.schemaVersion) < WORKSPACE_SCHEMA_VERSION);
+  const normalized = needsMigration
+    ? migrateWorkspaceState(raw, WORKSPACE_SCHEMA_VERSION).data
+    : raw;
+  if (!Array.isArray(normalized.canvasItems)) return null;
+  return serializeWorkspaceSnapshot(normalized);
 }
 
 function buildCompactLsFallback(snapshot: WorkspaceSnapshot, stripSvg = false): WorkspaceSnapshot {

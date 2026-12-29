@@ -36,7 +36,7 @@
  *      sub-threshold micro-dots that would otherwise merge and burn material.
  *    - Ruida-Optimized Compound SVG Path Output: Encodes all halftone/dither
  *      dots into a single unified compound <path d="M...A...Z" /> to prevent
- *      DOM/Fabric.js object explosion.
+ *      DOM/SVG element explosion.
  * ============================================================================
  */
 
@@ -886,7 +886,7 @@ self.onmessage = function(e) {
 
 /**
  * Main Controller Class for `AxisLab_ImageProcessingEngine`.
- * Manages Web Worker lifecycle, ImageData extraction, and Fabric.js bridge.
+ * Manages Web Worker lifecycle, ImageData extraction, and optional canvas adapter bridge.
  */
 export class AxisLab_ImageProcessingEngine {
   /**
@@ -1057,10 +1057,10 @@ export class AxisLab_ImageProcessingEngine {
 
   /**
    * ==========================================================================
-   * Fabric.js Integration Bridge (`processFabricImageToVector`)
+   * Optional Fabric-Compatible Canvas Adapter (`processFabricImageToVector`)
    * ==========================================================================
-   * Accepts a `fabric.Image` instance (or raw source), runs the Web Worker
-   * pipeline, and constructs a ready-to-render `fabric.Path` object carrying
+   * Accepts a React/SVG image source or optional Fabric-compatible image object,
+   * runs the Web Worker pipeline, and returns vector path data carrying
    * the mathematical `originalPathData` for clean CAD/DXF export.
    */
   public static async processFabricImageToVector(

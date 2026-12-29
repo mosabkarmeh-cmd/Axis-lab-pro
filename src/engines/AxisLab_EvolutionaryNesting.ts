@@ -4,15 +4,15 @@
  * Self-Learning Evolutionary Nesting Engine (Genetic Algorithm + NFP + Memory)
  * ============================================================================
  * Orchestrates:
- * 1. Perfect Preparation: Forces `fabric.js` `setCoords()` & `dirty = true`,
- *    extracts true geometric boundary polygons (including finger joints/tabs),
+ * 1. Perfect Preparation: Synchronizes React/SVG canvas (or optional Fabric-compatible adapter)
+ *    coordinates, extracts true geometric boundary polygons (including finger joints/tabs),
  *    and sanitizes data into plain DTOs to prevent Worker `DataCloneError`.
  * 2. Heuristic Memory (`nesting_memory.json`): Reads & persists learned
  *    part rotation preferences and sequence weights by geometric signature.
  * 3. Multi-Threaded Worker Pool: Distributes Genetic Algorithm populations
  *    across all CPU cores (`navigator.hardwareConcurrency`) without freezing UI.
  * 4. Seamless Canvas Render: Applies optimized coordinates & rotations back to
- *    workspace / `fabric.js` objects and triggers `requestRenderAll()`.
+ *    the React/SVG workspace (or optional Fabric-compatible adapter).
  * ============================================================================
  */
 
@@ -45,6 +45,12 @@ import {
   sampleSvgEllipticalArcPoints,
 } from './AxisLab_NestingEngine';
 import { MULTI_SHEET_GAP_MM } from './AxisLab_SheetConstants';
+import {
+  computePolyBounds,
+  compareLatticeCandidates,
+  evaluateStaggeredBrickLayout,
+  transformLocalPoly,
+} from './nesting/latticeTilingCore';
 
 export interface LearnedPartPattern {
   signature: string;
@@ -1753,8 +1759,8 @@ export function extractExactPolygonAndSignature(
 }
 
 /**
- * Forces Fabric.js objects (if present) to synchronize their transformation matrices
- * (`setCoords()` and `dirty = true`) before extracting geometry.
+ * Synchronizes React/SVG canvas items (or optional Fabric-compatible adapter objects,
+ * if present) before extracting geometry.
  */
 export function prepareFabricCanvasForNesting(fabricCanvas?: any): void {
   if (!fabricCanvas || typeof fabricCanvas.getObjects !== 'function') return;
@@ -1771,7 +1777,7 @@ export function prepareFabricCanvasForNesting(fabricCanvas?: any): void {
 
 /**
  * Converts workspace items into plain serializable DTOs safe for Web Worker `postMessage`
- * (zero DOM references or Fabric methods, preventing `DataCloneError`).
+ * (zero DOM references or adapter methods, preventing `DataCloneError`).
  */
 export function serializeItemsForWorker<T extends NestableItem>(
   items: T[]
@@ -1825,31 +1831,8 @@ export function serializeItemsForWorker<T extends NestableItem>(
 }
 
 /**
- * Transforms a local polygon by rotation (deg) and translation (tx, ty) in mm.
+ * (transformLocalPoly and computePolyBounds imported from ./nesting/latticeTilingCore)
  */
-function transformLocalPoly(poly: Point2D[], rotDeg: number, tx: number, ty: number): Point2D[] {
-  const rad = (rotDeg * Math.PI) / 180;
-  const c = Math.cos(rad);
-  const s = Math.sin(rad);
-  const out: Point2D[] = new Array(poly.length);
-  for (let i = 0; i < poly.length; i++) {
-    const p = poly[i];
-    out[i] = { x: p.x * c - p.y * s + tx, y: p.x * s + p.y * c + ty };
-  }
-  return out;
-}
-
-function computePolyBounds(poly: Point2D[]): { minX: number; minY: number; maxX: number; maxY: number } {
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (let i = 0; i < poly.length; i++) {
-    const p = poly[i];
-    if (p.x < minX) minX = p.x;
-    if (p.y < minY) minY = p.y;
-    if (p.x > maxX) maxX = p.x;
-    if (p.y > maxY) maxY = p.y;
-  }
-  return { minX, minY, maxX, maxY };
-}
 
 /**
  * Identical-Part Pair-Tiling / Grid-Cluster Fast Path.
@@ -2113,204 +2096,69 @@ export function tryPairTilingFastPath<T extends NestableItem>(
     };
   };
 
-  // Staggered Brick / Zipper evaluator (even row/col = baseAngle, odd row/col = baseAngle + 180° with phase shift)
+  // Staggered Brick / Zipper evaluator delegated to shared latticeTilingCore
   const evalBrickConfig = (rotA: number, rotB: number, isHorizontalAxis: boolean): PairCandidate | null => {
     const pAraw = transformLocalPoly(ref.polygon, rotA, 0, 0);
     const bA0 = computePolyBounds(pAraw);
     const pBraw = transformLocalPoly(ref.polygon, rotB, 0, 0);
     const bB0 = computePolyBounds(pBraw);
-    const wA = bA0.maxX - bA0.minX;
-    const hA = bA0.maxY - bA0.minY;
-    const wB = bB0.maxX - bB0.minX;
-    const hB = bB0.maxY - bB0.minY;
-    if (Math.max(wA, wB) > usableW || Math.max(hA, hB) > usableH) return null;
-
-    const polyA = (ox: number, oy: number) => pAraw.map((pt) => ({ x: pt.x - bA0.minX + ox, y: pt.y - bA0.minY + oy }));
-    const polyB = (ox: number, oy: number) => pBraw.map((pt) => ({ x: pt.x - bB0.minX + ox, y: pt.y - bB0.minY + oy }));
-    const a0 = polyA(0, 0);
-    const b0 = polyB(0, 0);
-    const shiftFracs = [0.15, 0.25, 0.35, 0.5, 0.65, 0.75, 0.85];
-    let bestBrick: PairCandidate | null = null;
-
-    if (isHorizontalAxis) {
-      let hiX = Math.max(wA, wB) + safeGap + 1;
-      const minStrideX = Math.max(10, Math.max(wA, wB) * 0.65);
-      while (hiX - 6 >= minStrideX && isFree(a0, polyA(hiX - 6, 0)) && isFree(b0, polyB(hiX - 6, 0))) hiX -= 6;
-      let loX = Math.max(minStrideX, hiX - 6);
-      while (hiX - loX > 0.5) {
-        const mid = (loX + hiX) * 0.5;
-        if (isFree(a0, polyA(mid, 0)) && isFree(b0, polyB(mid, 0))) hiX = mid;
-        else loX = mid;
-      }
-      const strideX = hiX + 0.05;
-
-      for (let si = 0; si < shiftFracs.length; si++) {
-        const shift = shiftFracs[si] * strideX;
-        const brickClear = (sy: number, minGap: number = safeGap): boolean => {
-          const bShift = polyB(shift, sy);
-          return (
-            isFree(a0, bShift, minGap) &&
-            isFree(a0, polyB(shift - strideX, sy), minGap) &&
-            isFree(a0, polyB(shift + strideX, sy), minGap) &&
-            isFree(bShift, polyA(0, sy * 2), minGap) &&
-            isFree(bShift, polyA(strideX, sy * 2), minGap) &&
-            isFree(bShift, polyA(-strideX, sy * 2), minGap) &&
-            isFree(a0, polyA(0, sy * 2), minGap) &&
-            isFree(a0, polyA(strideX, sy * 2), minGap) &&
-            isFree(a0, polyA(-strideX, sy * 2), minGap) &&
-            isFree(bShift, polyB(shift, sy * 3), minGap) &&
-            isFree(bShift, polyB(shift + strideX, sy * 3), minGap) &&
-            isFree(bShift, polyB(shift - strideX, sy * 3), minGap)
-          );
-        };
-        const loBase = Math.max(10, Math.min(hA, hB) * 0.45);
-        let hiY = Math.max(hA, hB) + safeGap + 2;
-        let guard = 0;
-        while (!brickClear(hiY) && guard++ < 20) hiY += 6;
-        if (!brickClear(hiY)) continue;
-        while (hiY - 6 >= loBase && brickClear(hiY - 6)) hiY -= 6;
-        let loY = Math.max(loBase, hiY - 6);
-        while (hiY - loY > 0.5) {
-          const mid = (loY + hiY) * 0.5;
-          if (brickClear(mid)) hiY = mid;
-          else loY = mid;
-        }
-        const strideY = hiY + 0.05;
-        const rows = Math.floor((usableH - Math.max(hA, hB)) / Math.max(1, strideY)) + 1;
-        const colsEven = Math.floor((usableW - wA) / Math.max(1, strideX)) + 1;
-        const colsOdd = Math.max(0, Math.floor((usableW - shift - wB) / Math.max(1, strideX)) + 1);
-        const evenRows = Math.ceil(rows / 2);
-        const oddRows = Math.floor(rows / 2);
-        const capacityParts = evenRows * colsEven + oddRows * colsOdd;
-        const areaPerPart = strideX * strideY;
-        if (
-          capacityParts >= 2 &&
-          (!bestBrick ||
-            capacityParts > bestBrick.capacityParts ||
-            (capacityParts === bestBrick.capacityParts && areaPerPart < bestBrick.areaPerPart))
-        ) {
-          bestBrick = {
-            mode: 'brick',
-            rotA,
-            rotB,
-            bx: shift,
-            by: strideY,
-            pairW: Math.max(wA, shift + wB),
-            pairH: Math.max(hA, hB),
-            stepX: strideX,
-            stepY: strideY,
-            originMinX: 0,
-            originMinY: 0,
-            areaPerPart,
-            maxCols: Math.max(colsEven, colsOdd),
-            maxRows: rows,
-            capacityParts,
-            isFlush: true,
-            isVerticalZipper: false,
-            isHorizontalBrick: true,
-            brickShift: shift,
-            brickColsEven: colsEven,
-            brickColsOdd: colsOdd,
-            brickRowsEven: evenRows,
-            brickRowsOdd: oddRows,
-            normMinXA: bA0.minX,
-            normMinYA: bA0.minY,
-            normMinXB: bB0.minX,
-            normMinYB: bB0.minY,
-          };
-        }
-      }
-    } else {
-      let hiY = Math.max(hA, hB) + safeGap + 1;
-      const minStrideY = Math.max(10, Math.max(hA, hB) * 0.65);
-      while (hiY - 6 >= minStrideY && isFree(a0, polyA(0, hiY - 6)) && isFree(b0, polyB(0, hiY - 6))) hiY -= 6;
-      let loY = Math.max(minStrideY, hiY - 6);
-      while (hiY - loY > 0.5) {
-        const mid = (loY + hiY) * 0.5;
-        if (isFree(a0, polyA(0, mid)) && isFree(b0, polyB(0, mid))) hiY = mid;
-        else loY = mid;
-      }
-      const strideY = hiY + 0.05;
-
-      for (let si = 0; si < shiftFracs.length; si++) {
-        const shift = shiftFracs[si] * strideY;
-        const brickClear = (sx: number, minGap: number = safeGap): boolean => {
-          const bShift = polyB(sx, shift);
-          return (
-            isFree(a0, bShift, minGap) &&
-            isFree(a0, polyB(sx, shift - strideY), minGap) &&
-            isFree(a0, polyB(sx, shift + strideY), minGap) &&
-            isFree(bShift, polyA(sx * 2, 0), minGap) &&
-            isFree(bShift, polyA(sx * 2, strideY), minGap) &&
-            isFree(bShift, polyA(sx * 2, -strideY), minGap) &&
-            isFree(a0, polyA(sx * 2, 0), minGap) &&
-            isFree(a0, polyA(sx * 2, strideY), minGap) &&
-            isFree(a0, polyA(sx * 2, -strideY), minGap) &&
-            isFree(bShift, polyB(sx * 3, shift), minGap) &&
-            isFree(bShift, polyB(sx * 3, shift + strideY), minGap) &&
-            isFree(bShift, polyB(sx * 3, shift - strideY), minGap)
-          );
-        };
-        const loBase = Math.max(10, Math.min(wA, wB) * 0.45);
-        let hiX = Math.max(wA, wB) + safeGap + 2;
-        let guard = 0;
-        while (!brickClear(hiX) && guard++ < 20) hiX += 6;
-        if (!brickClear(hiX)) continue;
-        while (hiX - 6 >= loBase && brickClear(hiX - 6)) hiX -= 6;
-        let loX = Math.max(loBase, hiX - 6);
-        while (hiX - loX > 0.5) {
-          const mid = (loX + hiX) * 0.5;
-          if (brickClear(mid)) hiX = mid;
-          else loX = mid;
-        }
-        const strideX = hiX + 0.05;
-        const cols = Math.floor((usableW - Math.max(wA, wB)) / Math.max(1, strideX)) + 1;
-        const rowsEven = Math.floor((usableH - hA) / Math.max(1, strideY)) + 1;
-        const rowsOdd = Math.max(0, Math.floor((usableH - shift - hB) / Math.max(1, strideY)) + 1);
-        const evenCols = Math.ceil(cols / 2);
-        const oddCols = Math.floor(cols / 2);
-        const capacityParts = evenCols * rowsEven + oddCols * rowsOdd;
-        const areaPerPart = strideX * strideY;
-        if (
-          capacityParts >= 2 &&
-          (!bestBrick ||
-            capacityParts > bestBrick.capacityParts ||
-            (capacityParts === bestBrick.capacityParts && areaPerPart < bestBrick.areaPerPart))
-        ) {
-          bestBrick = {
-            mode: 'brick',
-            rotA,
-            rotB,
-            bx: strideX,
-            by: shift,
-            pairW: Math.max(wA, wB),
-            pairH: Math.max(hA, shift + hB),
-            stepX: strideX,
-            stepY: strideY,
-            originMinX: 0,
-            originMinY: 0,
-            areaPerPart,
-            maxCols: cols,
-            maxRows: Math.max(rowsEven, rowsOdd),
-            capacityParts,
-            isFlush: true,
-            isVerticalZipper: true,
-            isHorizontalBrick: false,
-            brickShift: shift,
-            brickColsEven: evenCols,
-            brickColsOdd: oddCols,
-            brickRowsEven: rowsEven,
-            brickRowsOdd: rowsOdd,
-            normMinXA: bA0.minX,
-            normMinYA: bA0.minY,
-            normMinXB: bB0.minX,
-            normMinYB: bB0.minY,
-          };
-        }
-      }
-    }
-
-    return bestBrick;
+    const gA = {
+      width: bA0.maxX - bA0.minX,
+      height: bA0.maxY - bA0.minY,
+      normPts: pAraw.map((pt) => ({ x: pt.x - bA0.minX, y: pt.y - bA0.minY })),
+    };
+    const gB = {
+      width: bB0.maxX - bB0.minX,
+      height: bB0.maxY - bB0.minY,
+      normPts: pBraw.map((pt) => ({ x: pt.x - bB0.minX, y: pt.y - bB0.minY })),
+    };
+    const brick = evaluateStaggeredBrickLayout({
+      angA: rotA,
+      angB: rotB,
+      gA,
+      gB,
+      usableW,
+      usableH,
+      spacing: safeGap,
+      isHorizontalAxis,
+      stridePadMm: 0.05,
+      preferHigherCapacity: true,
+      pairCollides: (ga, ax, ay, gb, bx, by) => {
+        const pa = ga.normPts.map((pt) => ({ x: pt.x + ax, y: pt.y + ay }));
+        const pb = gb.normPts.map((pt) => ({ x: pt.x + bx, y: pt.y + by }));
+        return !isFree(pa, pb, safeGap);
+      },
+    });
+    if (!brick) return null;
+    return {
+      mode: 'brick',
+      rotA,
+      rotB,
+      bx: isHorizontalAxis ? brick.shift : brick.strideX,
+      by: isHorizontalAxis ? brick.strideY : brick.shift,
+      pairW: isHorizontalAxis ? Math.max(gA.width, brick.shift + gB.width) : Math.max(gA.width, gB.width),
+      pairH: isHorizontalAxis ? Math.max(gA.height, gB.height) : Math.max(gA.height, brick.shift + gB.height),
+      stepX: brick.strideX,
+      stepY: brick.strideY,
+      originMinX: 0,
+      originMinY: 0,
+      areaPerPart: brick.areaPerPart,
+      maxCols: brick.maxCols,
+      maxRows: brick.maxRows,
+      capacityParts: brick.capacityParts,
+      isFlush: brick.isFlush,
+      isVerticalZipper: !isHorizontalAxis,
+      isHorizontalBrick: isHorizontalAxis,
+      brickShift: brick.shift,
+      brickColsEven: brick.colsEven,
+      brickColsOdd: brick.colsOdd,
+      brickRowsEven: brick.rowsEven,
+      brickRowsOdd: brick.rowsOdd,
+      normMinXA: bA0.minX,
+      normMinYA: bA0.minY,
+      normMinXB: bB0.minX,
+      normMinYB: bB0.minY,
+    };
   };
 
   const candidates: PairCandidate[] = [];
@@ -2338,18 +2186,12 @@ export function tryPairTilingFastPath<T extends NestableItem>(
   }
 
   if (candidates.length === 0) return null;
-  candidates.sort((a, b) => {
-    // 1) Strictly maximize actual sheet capacity first
-    if (b.capacityParts !== a.capacityParts) return b.capacityParts - a.capacityParts;
-    // 2) Only break true ties (<= 1% effective area diff) in favor of vertical 90°/270° zippers
-    const areaDiff = Math.abs(a.areaPerPart - b.areaPerPart);
-    const nearTie = areaDiff <= Math.min(a.areaPerPart, b.areaPerPart) * 0.01;
-    if (nearTie && a.isVerticalZipper !== b.isVerticalZipper) {
-      return a.isVerticalZipper ? -1 : 1;
-    }
-    // 3) Otherwise minimize effective area per part
-    return a.areaPerPart - b.areaPerPart;
-  });
+  candidates.sort((a, b) =>
+    compareLatticeCandidates(
+      { capacityParts: a.capacityParts, effectiveArea: a.areaPerPart, isVerticalZipper: a.isVerticalZipper },
+      { capacityParts: b.capacityParts, effectiveArea: b.areaPerPart, isVerticalZipper: b.isVerticalZipper }
+    )
+  );
   const best = candidates[0];
 
   // Ensure the layout actually packs meaningfully tighter than naive single bounding-box grid
@@ -2904,7 +2746,7 @@ export class AxisLab_EvolutionaryNesting {
 
     const startTime = performance.now();
 
-    // Step A: Perfect Preparation (force Fabric coords & decompose compound parts)
+    // Step A: Perfect Preparation (sync optional canvas adapter coords & decompose compound parts)
     prepareFabricCanvasForNesting(fabricCanvas);
     const decomposedItems: T[] = rawItems.flatMap((item) => decomposeItemIntoIndividualParts(item));
 
@@ -3797,7 +3639,7 @@ export class AxisLab_EvolutionaryNesting {
       };
     }
 
-    // Step F: Seamless UI Coordinate Mapping & Fabric.js Sync (preserving exact NFP collision-free coordinates)
+    // Step F: Seamless UI Coordinate Mapping & React/SVG Canvas Sync (preserving exact NFP collision-free coordinates)
     const pxPerMm = getCanvasPixelsPerMm(sheetWidth, sheetHeight);
     const sheetLeftPx = (-sheetWidth * pxPerMm) / 2;
     const sheetTopPx = (-sheetHeight * pxPerMm) / 2;

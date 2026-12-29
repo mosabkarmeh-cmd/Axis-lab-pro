@@ -1219,7 +1219,8 @@ export class ExtendedBoxEngines {
     const tabsBackH = BoxMakerEngine.computeAutoCombFingerCount(Math.max(12, backH - t), t, fingerMode);
     const tabsFrontH = BoxMakerEngine.computeAutoCombFingerCount(Math.max(12, frontH - t), t, fingerMode);
     const slopeLen = Number(Math.hypot(D, backH - frontH).toFixed(3));
-    const tabsSlope = BoxMakerEngine.computeAutoCombFingerCount(Math.max(16, slopeLen - 2 * t), t, fingerMode);
+    const slopeCornerInset = Math.max(t * 2, t * (slopeLen / Math.max(1, D)) + t * 0.8);
+    const tabsSlope = BoxMakerEngine.computeAutoCombFingerCount(Math.max(16, slopeLen - 2 * slopeCornerInset), t, fingerMode);
 
     const dxfPaths: VecPath[] = [];
     let svgBody = '';
@@ -1281,7 +1282,21 @@ export class ExtendedBoxEngines {
     // Row 3: Left & Right Trapezoidal Side Walls with mitered sloped top edge
     const row3Y = row2Y + Math.max(backH, frontH) + gap;
     const buildTrapezoidSideLocal = (): [number, number][] => {
-      const topSlopePts = BoxMakerEngine.traceCombSide(0, 0, D, backH - frontH, t, tabsSlope, 'female_even', kerf, t, t, false, false, true);
+      const topSlopePts = BoxMakerEngine.traceCombSide(
+        0,
+        0,
+        D,
+        backH - frontH,
+        t,
+        tabsSlope,
+        'female_even',
+        kerf,
+        slopeCornerInset,
+        slopeCornerInset,
+        true,
+        true,
+        false
+      );
       const raw: [number, number][] = [
         ...topSlopePts,
         ...BoxMakerEngine.traceCombSide(D, backH - frontH, D, backH, t, tabsFrontH, 'female_even', kerf, t, t, false, false, true),
