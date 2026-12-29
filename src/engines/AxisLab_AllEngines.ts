@@ -1894,6 +1894,49 @@ export function buildMultiLayerCanvasDXF(
     const ty = Number(item.yMm) || 0;
     // Flipping exactly one axis inverts arc bulge handedness
     const invertBulge = flipSignX * flipSignY < 0;
+    const isNonUniformScale = Math.abs(scaleX - scaleY) > 1e-3;
+
+    const flattenBulgePolyline = (
+      pts: [number, number][],
+      bulges: number[],
+      closed: boolean
+    ): [number, number][] => {
+      const out: [number, number][] = [];
+      const count = pts.length;
+      const segs = closed ? count : Math.max(0, count - 1);
+      for (let i = 0; i < segs; i++) {
+        const p0 = pts[i];
+        const p1 = pts[(i + 1) % count];
+        const b = bulges[i] ?? 0;
+        out.push(p0);
+        if (!Number.isFinite(b) || Math.abs(b) <= 1e-5) continue;
+        const dx = p1[0] - p0[0];
+        const dy = p1[1] - p0[1];
+        const chord = Math.hypot(dx, dy);
+        if (chord < 1e-5) continue;
+        const sweep = 4 * Math.atan(b);
+        const sinHalf = Math.sin(sweep / 2);
+        if (Math.abs(sinHalf) < 1e-6) continue;
+        const radius = chord / (2 * Math.abs(sinHalf));
+        const mx = (p0[0] + p1[0]) * 0.5;
+        const my = (p0[1] + p1[1]) * 0.5;
+        const h = (chord * 0.5) * (1 - b * b) / (2 * b);
+        const nx = -dy / chord;
+        const ny = dx / chord;
+        const cx = mx + nx * h;
+        const cy = my + ny * h;
+        const a0 = Math.atan2(p0[1] - cy, p0[0] - cx);
+        const steps = Math.max(6, Math.min(96, Math.ceil(Math.abs(sweep) / 0.14)));
+        for (let s = 1; s < steps; s++) {
+          const ang = a0 + (sweep * s) / steps;
+          out.push([cx + radius * Math.cos(ang), cy + radius * Math.sin(ang)]);
+        }
+      }
+      if (!closed && count > 0) {
+        out.push(pts[count - 1]);
+      }
+      return out;
+    };
 
     const transformPt = (px: number, py: number): [number, number] => {
       const sx = (px - pivotX) * scaleX * flipSignX;
@@ -1905,6 +1948,17 @@ export function buildMultiLayerCanvasDXF(
 
     polylines.forEach((poly) => {
       if (!poly.points || poly.points.length < 2) return;
+      const hasBulge = Boolean(poly.bulges && poly.bulges.some((b) => Number.isFinite(b) && Math.abs(b) > 1e-5));
+      const srcPts =
+        hasBulge && isNonUniformScale
+          ? flattenBulgePolyline(poly.points, poly.bulges!, Boolean(poly.closed))
+          : poly.points;
+      const nextBulges =
+        hasBulge && !isNonUniformScale
+          ? poly.bulges!.map((b) => (Number.isFinite(b) ? (invertBulge ? -b : b) : 0))
+          : undefined;
+      if (srcPts.length < 2) return;
+
       const canonical = resolveCanonicalProcess(poly.layer);
       const info = resolveItemProcessLayerName(item, canonical);
       registerLayerEntry(
@@ -1922,11 +1976,9 @@ export function buildMultiLayerCanvasDXF(
       finalPaths.push({
         layer: info.layerName,
         aciColor: info.aciColor,
-        points: poly.points.map(([px, py]) => transformPt(px, py)),
+        points: srcPts.map(([px, py]) => transformPt(px, py)),
         closed: poly.closed,
-        bulges: poly.bulges
-          ? poly.bulges.map((b) => (invertBulge ? -b : b))
-          : undefined,
+        bulges: nextBulges,
       });
     });
   });
@@ -2018,8 +2070,32 @@ export function buildMultiLayerCanvasDXF(
   dxf += '0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n';
 
   orderedFinalPaths.forEach((p) => {
-    if (p.bulges && p.bulges.some((b) => Math.abs(b) > 1e-5)) {
-      const polyFlag = p.closed ? 1 : 0;
+    if (p.bulges && p.bulges.some((b) => Number.isFinite(b) && Math.abs(b) > 1e-5)) {
+      const cleanVerts: { x: number; y: number; bulge: number }[] = [];
+      for (let i = 0; i < p.points.length; i++) {
+        const [x, y] = p.points[i];
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        const dy = -y;
+        const rawB = p.bulges[i] ?? 0;
+        const b = Number.isFinite(rawB) && Math.abs(rawB) > 1e-5 ? -rawB : 0;
+        if (cleanVerts.length > 0) {
+          const prev = cleanVerts[cleanVerts.length - 1];
+          if (Math.hypot(x - prev.x, dy - prev.y) < 1e-4) {
+            prev.bulge = b;
+            continue;
+          }
+        }
+        cleanVerts.push({ x, y: dy, bulge: b });
+      }
+      const isClosed = Boolean(p.closed && cleanVerts.length > 2);
+      if (isClosed && cleanVerts.length > 2) {
+        const first = cleanVerts[0];
+        const last = cleanVerts[cleanVerts.length - 1];
+        if (Math.hypot(first.x - last.x, first.y - last.y) < 1e-3) {
+          cleanVerts.pop();
+        }
+      }
+      if (cleanVerts.length < 2 || (isClosed && cleanVerts.length < 3)) return;
       const chunks: string[] = [
         '0', 'POLYLINE',
         '8', p.layer,
@@ -2028,23 +2104,21 @@ export function buildMultiLayerCanvasDXF(
         '10', '0.0',
         '20', '0.0',
         '30', '0.0',
-        '70', String(polyFlag),
+        '70', isClosed ? '1' : '0',
       ];
-      for (let i = 0; i < p.points.length; i++) {
-        const [x, y] = p.points[i];
-        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      for (let i = 0; i < cleanVerts.length; i++) {
+        const v = cleanVerts[i];
         chunks.push(
           '0', 'VERTEX',
           '8', p.layer,
           '62', String(p.aciColor),
-          '10', x.toFixed(4),
-          '20', (-y).toFixed(4),
+          '10', v.x.toFixed(4),
+          '20', v.y.toFixed(4),
           '30', '0.0'
         );
-        const b = p.bulges[i] ?? 0;
-        if (Math.abs(b) > 1e-5 && Number.isFinite(b)) {
-          // Flipping Y (screen Y-down -> DXF Y-up) reverses arc bulge handedness
-          chunks.push('42', (-b).toFixed(6));
+        const allowBulge = isClosed || i < cleanVerts.length - 1;
+        if (allowBulge && Math.abs(v.bulge) > 1e-5) {
+          chunks.push('42', v.bulge.toFixed(6));
         }
       }
       chunks.push('0', 'SEQEND', '8', p.layer);
@@ -7180,36 +7254,34 @@ export class MegaMathDispatch {
       const r = bR - i * rStep;
       const cx = curX + r;
       const cy = bR;
+      const hw = pillarW / 2;
+      const ht = Math.min(t / 2, hw - 0.5);
+      const crossPts: [number, number][] = [
+        [cx - ht, cy - hw],
+        [cx + ht, cy - hw],
+        [cx + ht, cy - ht],
+        [cx + hw, cy - ht],
+        [cx + hw, cy + ht],
+        [cx + ht, cy + ht],
+        [cx + ht, cy + hw],
+        [cx - ht, cy + hw],
+        [cx - ht, cy + ht],
+        [cx - hw, cy + ht],
+        [cx - hw, cy - ht],
+        [cx - ht, cy - ht],
+      ];
+      const crossD =
+        crossPts.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p[0].toFixed(2)} ${p[1].toFixed(2)}`).join(' ') + ' Z';
       svgContent += `<circle cx="${cx}" cy="${cy}" r="${r}" stroke="#ef4444" data-layer="CUT" />\n`;
-      svgContent += `<rect x="${cx - pillarW / 2}" y="${cy - t / 2}" width="${pillarW}" height="${t}" stroke="#ef4444" data-layer="CUT" />\n`;
-      svgContent += `<rect x="${cx - t / 2}" y="${cy - pillarW / 2}" width="${t}" height="${pillarW}" stroke="#ef4444" data-layer="CUT" />\n`;
+      svgContent += `<path d="${crossD}" stroke="#ef4444" data-layer="CUT" />\n`;
 
       const circlePts: [number, number][] = [];
-      for (let k = 0; k < 48; k++) {
-        const a = (k * 2 * Math.PI) / 48;
+      for (let k = 0; k < 64; k++) {
+        const a = (k * 2 * Math.PI) / 64;
         circlePts.push([cx + r * Math.cos(a), cy + r * Math.sin(a)]);
       }
       dxfPaths.push({ layer: 'CUT', points: circlePts, closed: true });
-      dxfPaths.push({
-        layer: 'CUT',
-        points: [
-          [cx - pillarW / 2, cy - t / 2],
-          [cx + pillarW / 2, cy - t / 2],
-          [cx + pillarW / 2, cy + t / 2],
-          [cx - pillarW / 2, cy + t / 2],
-        ],
-        closed: true,
-      });
-      dxfPaths.push({
-        layer: 'CUT',
-        points: [
-          [cx - t / 2, cy - pillarW / 2],
-          [cx + t / 2, cy - pillarW / 2],
-          [cx + t / 2, cy + pillarW / 2],
-          [cx - t / 2, cy + pillarW / 2],
-        ],
-        closed: true,
-      });
+      dxfPaths.push({ layer: 'CUT', points: crossPts, closed: true });
       curX += r * 2 + 15;
     }
 
@@ -9240,6 +9312,14 @@ function executeAxisLabEngineInternal(toolKey: string, _engineName: string, para
       return ExpandedCatalogEngines.generateBookKeepsakeBox(params);
     case 'PyramidGiftBox':
       return ExpandedCatalogEngines.generatePyramidGiftBox(params);
+    case 'SnapFitRelayEnclosure':
+      return ExtendedBoxEngines.generateSnapFitRelayEnclosure(params);
+    case 'TwoPartJewelryVaultBox':
+      return ExtendedBoxEngines.generateTwoPartJewelryVaultBox(params);
+    case 'AngledInstrumentConsole':
+      return ExtendedBoxEngines.generateAngledInstrumentConsole(params);
+    case 'CableOrganizerDockBox':
+      return ExtendedBoxEngines.generateCableOrganizerDockBox(params);
     case 'DoubleLineCakeTopper':
       return ExpandedCatalogEngines.generateDoubleLineCakeTopper(params);
     case 'CrownBadgeTopper':
@@ -9612,9 +9692,10 @@ export class SpecializedEngineeringEngines {
     tabsX: number,
     tabsY: number,
     kerf = 0.15,
-    isTopFlat = false
+    isTopFlat = false,
+    jointDepth?: number
   ): [number, number][] {
-    return BoxMakerEngine.buildCombPanel(role, w, h, t, tabsX, tabsY, kerf, ox, oy, isTopFlat).points;
+    return BoxMakerEngine.buildCombPanel(role, w, h, t, tabsX, tabsY, kerf, ox, oy, isTopFlat, jointDepth).points;
   }
 
   /**
@@ -9625,7 +9706,10 @@ export class SpecializedEngineeringEngines {
     const D = Math.max(50, Number(params.depth) || 100);
     const H = Math.max(30, Number(params.height) || 55);
     const t = Math.max(1.5, Number(params.thickness) || 3);
-    const kerf = Math.max(0, Number(params.kerf ?? 0.15));
+    const rawKerf = Math.max(0, Number(params.kerf ?? 0.15));
+    const joinTol = BoxMakerEngine.resolveJoineryTolerance(rawKerf, t, params);
+    const kerf = joinTol.effectiveKerfOffsetMm;
+    const jd = joinTol.jointDepthMm;
     const fingerMode = BoxMakerEngine.parseCombFingerMode(params.fingerMode);
     const ventSlots = Math.max(2, Math.min(16, Number(params.ventSlotsCount) || 6));
     const pcbX = Math.min(W - 14, Math.max(16, Number(params.pcbHoleSpacingX) || 88));
@@ -9655,7 +9739,7 @@ export class SpecializedEngineeringEngines {
     // Row 1: Bottom Base (with 4 PCB M3 standoffs) + Top Lid (with Cooling Fan Grille)
     const baseOx = t;
     const baseOy = t;
-    addCutPoly(this.buildFingerPanel(baseOx, baseOy, W, D, t, 'bottom_top', tabsW, tabsD, kerf, false));
+    addCutPoly(this.buildFingerPanel(baseOx, baseOy, W, D, t, 'bottom_top', tabsW, tabsD, kerf, false, jd));
     const bCx = baseOx + W / 2;
     const bCy = baseOy + D / 2;
     for (const sx of [-1, 1]) {
@@ -9667,7 +9751,7 @@ export class SpecializedEngineeringEngines {
 
     const topOx = baseOx + W + gap;
     const topOy = t;
-    addCutPoly(this.buildFingerPanel(topOx, topOy, W, D, t, 'bottom_top', tabsW, tabsD, kerf, false));
+    addCutPoly(this.buildFingerPanel(topOx, topOy, W, D, t, 'bottom_top', tabsW, tabsD, kerf, false, jd));
     const tCx = topOx + W / 2;
     const tCy = topOy + D / 2;
     if (fanDia >= 25) {
@@ -9693,7 +9777,7 @@ export class SpecializedEngineeringEngines {
     // Row 2: Front I/O Panel & Rear Panel (exact 3-way corner ownership via front_back)
     const row2Y = baseOy + D + gap;
     const frontOx = t;
-    addCutPoly(this.buildFingerPanel(frontOx, row2Y, W, H, t, 'front_back', tabsW, tabsH, kerf, false));
+    addCutPoly(this.buildFingerPanel(frontOx, row2Y, W, H, t, 'front_back', tabsW, tabsH, kerf, false, jd));
     addCircleCut(frontOx + W * 0.22, row2Y + H * 0.55, 4.0);
     addCutPoly(this.rectPoints(frontOx + W * 0.42, row2Y + H * 0.45, 16, 11));
     addCircleCut(frontOx + W * 0.75, row2Y + H * 0.4, 2.5);
@@ -9701,7 +9785,7 @@ export class SpecializedEngineeringEngines {
     addLabel(frontOx + W / 2, row2Y + H - 6, `FRONT I/O (${W}x${H})`);
 
     const backOx = frontOx + W + gap;
-    addCutPoly(this.buildFingerPanel(backOx, row2Y, W, H, t, 'front_back', tabsW, tabsH, kerf, false));
+    addCutPoly(this.buildFingerPanel(backOx, row2Y, W, H, t, 'front_back', tabsW, tabsH, kerf, false, jd));
     addCutPoly(this.rectPoints(backOx + W * 0.25, row2Y + H * 0.35, 19.5, 13));
     addCircleCut(backOx + W * 0.72, row2Y + H * 0.5, 6.2);
     addLabel(backOx + W / 2, row2Y + H - 6, `REAR PANEL (${W}x${H})`);
@@ -9710,7 +9794,7 @@ export class SpecializedEngineeringEngines {
     const row3Y = row2Y + H + gap;
     for (let s = 0; s < 2; s++) {
       const sideOx = t + s * (D + gap);
-      addCutPoly(this.buildFingerPanel(sideOx, row3Y, D, H, t, 'left_right', tabsD, tabsH, kerf, false));
+      addCutPoly(this.buildFingerPanel(sideOx, row3Y, D, H, t, 'left_right', tabsD, tabsH, kerf, false, jd));
       const slotSpanY = H * 0.58;
       const slotStartY = row3Y + (H - slotSpanY) / 2;
       const slotStep = ventSlots > 1 ? slotSpanY / (ventSlots - 1) : 0;

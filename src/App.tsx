@@ -61,6 +61,11 @@ import {
   markSessionActive,
   saveCrashRecoverySnapshot,
 } from './engines/AxisLab_BackupRecovery';
+import { initAxisCadControls } from './engines/AxisLab_CadControls';
+import { SpatialGridIndex } from './engines/AxisLab_SpatialIndex';
+
+/** Instant kill-switch for the isolated AutoCAD-style CAD controls layer */
+const ENABLE_CAD_CONTROLS = true;
 import type { SavedProjectRecord, SheetTemplateRecord } from './engines/AxisLab_ProjectsStore';
 import {
   MULTI_SHEET_GAP_MM,
@@ -963,13 +968,40 @@ function stripDecomposedPartLabel(name: string): string {
   );
 }
 
+const MULTI_PART_BATCH_TOOL_KEYS = new Set([
+  'CupcakePickSet',
+  'CoasterSetGenerator',
+  'KeychainBadgeBuilder',
+  'BookmarkTemplate',
+  'ParametricBasicShapes',
+]);
+
 function isSingleUnitTopperTool(toolKey?: string, categoryKey?: string, id?: string): boolean {
+  const tk = String(toolKey || '');
+  const idStr = String(id || '');
+  if (
+    MULTI_PART_BATCH_TOOL_KEYS.has(tk) ||
+    /item-(?:CupcakePickSet|CoasterSetGenerator|KeychainBadgeBuilder|BookmarkTemplate|ParametricBasicShapes)\b/i.test(
+      idStr
+    )
+  ) {
+    return false;
+  }
   return (
     categoryKey === 'NamesAndToppers' ||
-    toolKey === 'ClassicTopper' ||
-    toolKey === 'HoopTopper' ||
-    toolKey === 'DynamicNameTag' ||
-    /item-(?:ClassicTopper|HoopTopper|DynamicNameTag)\b/i.test(String(id || ''))
+    tk === 'ClassicTopper' ||
+    tk === 'HoopTopper' ||
+    tk === 'DynamicNameTag' ||
+    tk === 'DoubleLineCakeTopper' ||
+    tk === 'CrownBadgeTopper' ||
+    tk === 'WreathFloralTopper' ||
+    tk === 'NumberAgeTopper' ||
+    tk === 'CrescentMoonTopper' ||
+    tk === 'HeartBalloonsTopper' ||
+    tk === 'GraduationCapTopper' ||
+    /item-(?:ClassicTopper|HoopTopper|DynamicNameTag|DoubleLineCakeTopper|CrownBadgeTopper|WreathFloralTopper|NumberAgeTopper|CrescentMoonTopper|HeartBalloonsTopper|GraduationCapTopper)\b/i.test(
+      idStr
+    )
   );
 }
 
@@ -1138,12 +1170,21 @@ function sanitizeAndDeduplicateCanvasItems(
     return items;
   }
 
+  // 0. Drop exact duplicate IDs (keeping the first valid entry) before grouping by root ID
+  const seenExactIds = new Set<string>();
+  const uniqueItems: CanvasItem[] = [];
+  for (const item of items) {
+    if (!item || !item.id) continue;
+    if (seenExactIds.has(item.id)) continue;
+    seenExactIds.add(item.id);
+    uniqueItems.push(item);
+  }
+
   // 1. Group items by root operation ID and remove stale multi-level decomposition leftovers
   const byRoot = new Map<string, CanvasItem[]>();
   const rootOrder: string[] = [];
 
-  for (const item of items) {
-    if (!item || !item.id) continue;
+  for (const item of uniqueItems) {
     const rootId = getRootOperationId(item.id);
     if (!byRoot.has(rootId)) {
       byRoot.set(rootId, []);
@@ -1188,10 +1229,15 @@ function sanitizeAndDeduplicateCanvasItems(
 
     if (group.length === 1) {
       const single = group[0];
-      const normId = isDecomposedPartId(single.id) ? rootId : single.id;
-      const normName = isDecomposedPartId(single.id)
-        ? stripDecomposedPartLabel(single.name)
-        : single.name;
+      const keepPartIdentity =
+        isDecomposedPartId(single.id) &&
+        !isSingleUnitTopperTool(single.toolKey, single.categoryKey, rootId);
+      const normId =
+        isDecomposedPartId(single.id) && !keepPartIdentity ? rootId : single.id;
+      const normName =
+        isDecomposedPartId(single.id) && !keepPartIdentity
+          ? stripDecomposedPartLabel(single.name)
+          : single.name;
       cleanedGroups.push({
         rootId,
         items: [{ ...single, id: normId, name: normName }],
@@ -1249,7 +1295,36 @@ function sanitizeAndDeduplicateCanvasItems(
     });
   }
 
-  return cleanedGroups.flatMap((g) => g.items);
+  return ensureUniqueCanvasItemIds(cleanedGroups.flatMap((g) => g.items));
+}
+
+function ensureUniqueCanvasItemIds(items: CanvasItem[]): CanvasItem[] {
+  if (!Array.isArray(items) || items.length === 0) return items;
+  const seen = new Set<string>();
+  let mutated = false;
+  const result = items.map((item) => {
+    if (!item) return item;
+    const rawId = typeof item.id === 'string' ? item.id.trim() : '';
+    if (rawId && !seen.has(rawId)) {
+      seen.add(rawId);
+      return item;
+    }
+    mutated = true;
+    const partMatch = rawId.match(/(_part_\d+(?:_\d+)?)$/);
+    const basePrefix =
+      (rawId ? getRootOperationId(rawId) : '') || `item-${item.toolKey || 'copy'}`;
+    let nextId = partMatch
+      ? `${createUniqueItemId(basePrefix)}${partMatch[1]}`
+      : createUniqueItemId(basePrefix);
+    while (seen.has(nextId)) {
+      nextId = partMatch
+        ? `${createUniqueItemId(basePrefix)}${partMatch[1]}`
+        : createUniqueItemId(basePrefix);
+    }
+    seen.add(nextId);
+    return { ...item, id: nextId };
+  });
+  return mutated ? result : items;
 }
 
 function saveWorkspaceStateCompact(state: SavedWorkspaceState): void {
@@ -1427,6 +1502,7 @@ export default function App() {
   const [isNestingInProgress, setIsNestingInProgress] = useState<boolean>(false);
   const [nestingProgress, setNestingProgress] = useState<number>(0);
   const [nestingStageLabel, setNestingStageLabel] = useState<string>('');
+  const [activeCpuWorkers, setActiveCpuWorkers] = useState<number>(0);
   const [compactFirstWeight, setCompactFirstWeight] = useState<number>(() => {
     try {
       const learned = HeuristicMemoryManager.getManualLessonsSummary().learnedCompactFirstWeight;
@@ -1621,6 +1697,26 @@ export default function App() {
     return { x: 0, y: 0 };
   });
   const [isPanning, setIsPanning] = useState<boolean>(false);
+  const [isFastViewportMoving, setIsFastViewportMoving] = useState<boolean>(false);
+  const viewportIdleTimerRef = useRef<number | null>(null);
+  const markViewportFastMoving = () => {
+    setIsFastViewportMoving((prev) => (prev ? prev : true));
+    if (viewportIdleTimerRef.current !== null) {
+      window.clearTimeout(viewportIdleTimerRef.current);
+    }
+    viewportIdleTimerRef.current = window.setTimeout(() => {
+      viewportIdleTimerRef.current = null;
+      setIsFastViewportMoving(false);
+    }, 140);
+  };
+  useEffect(() => {
+    return () => {
+      if (viewportIdleTimerRef.current !== null) {
+        window.clearTimeout(viewportIdleTimerRef.current);
+        viewportIdleTimerRef.current = null;
+      }
+    };
+  }, []);
   const [workspaceStrokePx, setWorkspaceStrokePx] = useState<number>(() => {
     try {
       const saved = localStorage.getItem('axislab_workspace_stroke_px');
@@ -1825,7 +1921,8 @@ export default function App() {
 
   const commitCanvasItems = (updater: CanvasItem[] | ((prev: CanvasItem[]) => CanvasItem[])) => {
     const prev = canvasItemsRef.current;
-    const next = typeof updater === 'function' ? updater(prev) : updater;
+    const rawNext = typeof updater === 'function' ? updater(prev) : updater;
+    const next = ensureUniqueCanvasItemIds(rawNext);
     if (prev.length > 0 || next.length > 0) {
       const nextPast = [...historyPastRef.current.slice(-(MAX_HISTORY_STEPS - 1)), cloneItems(prev)];
       historyPastRef.current = nextPast;
@@ -1844,7 +1941,7 @@ export default function App() {
     if (e) e.preventDefault();
     const past = historyPastRef.current;
     if (past.length === 0) return;
-    const previousState = cloneItems(past[past.length - 1]);
+    const previousState = ensureUniqueCanvasItemIds(cloneItems(past[past.length - 1]));
     const currentSnapshot = cloneItems(canvasItemsRef.current);
     const nextPast = past.slice(0, -1);
     const nextFuture = [currentSnapshot, ...historyFutureRef.current].slice(0, MAX_HISTORY_STEPS);
@@ -1872,7 +1969,7 @@ export default function App() {
     if (e) e.preventDefault();
     const future = historyFutureRef.current;
     if (future.length === 0) return;
-    const nextState = cloneItems(future[0]);
+    const nextState = ensureUniqueCanvasItemIds(cloneItems(future[0]));
     const currentSnapshot = cloneItems(canvasItemsRef.current);
     const nextFuture = future.slice(1);
     const nextPast = [...historyPastRef.current.slice(-(MAX_HISTORY_STEPS - 1)), currentSnapshot];
@@ -2029,6 +2126,7 @@ export default function App() {
     setIsNestingInProgress(false);
     setNestingProgress(0);
     setNestingStageLabel('');
+    setActiveCpuWorkers(0);
   };
 
   useEffect(() => {
@@ -2112,6 +2210,9 @@ export default function App() {
         if (signal.aborted) return;
         setNestingProgress(prog.percent);
         setNestingStageLabel(prog.statusLabel);
+        if (typeof prog.activeWorkers === 'number') {
+          setActiveCpuWorkers(prog.activeWorkers);
+        }
         if (prog.generationConvergenceLog) {
           setLiveConvergenceLog(prog.generationConvergenceLog);
         }
@@ -2150,6 +2251,7 @@ export default function App() {
           setIsNestingInProgress(false);
           setNestingProgress(0);
           setNestingStageLabel('');
+          setActiveCpuWorkers(0);
         }, 220);
         nestingTimerRefs.current = [doneTimer];
       })
@@ -2161,6 +2263,7 @@ export default function App() {
           setIsNestingInProgress(false);
           setNestingProgress(0);
           setNestingStageLabel('');
+          setActiveCpuWorkers(0);
           return;
         }
         const fallback = performAutoNesting(
@@ -2180,6 +2283,7 @@ export default function App() {
         setIsNestingInProgress(false);
         setNestingProgress(0);
         setNestingStageLabel('');
+        setActiveCpuWorkers(0);
       });
   };
 
@@ -4618,9 +4722,13 @@ export default function App() {
       const copyName = formatDuplicateName(target.name, existingNames);
       existingNames.add(copyName);
       const cloneToolPrefix = `item-${target.toolKey || 'copy'}`;
+      const partMatch = String(target.id || '').match(/(_part_\d+(?:_\d+)?)$/);
+      const cloneId = partMatch
+        ? `${createUniqueItemId(cloneToolPrefix)}${partMatch[1]}`
+        : createUniqueItemId(cloneToolPrefix);
       return {
         ...target,
-        id: createUniqueItemId(cloneToolPrefix),
+        id: cloneId,
         name: copyName,
         paramValues: cloneParamValues(target.paramValues),
         x: Math.round((target.x + placement.dx) * 10) / 10,
@@ -6130,6 +6238,9 @@ export default function App() {
     e.preventDefault();
     const el = canvasViewportRef.current;
     if (!el) return;
+    if (canvasItems.length > 150) {
+      markViewportFastMoving();
+    }
 
     const prev = pendingWheelRef.current;
     pendingWheelRef.current = {
@@ -6447,6 +6558,32 @@ export default function App() {
               node.style.transform = `translate3d(${nextX}px, ${nextY}px, 0) rotate(${nextRot}deg) scale(${m.sx}, ${m.sy})`;
               const degLabel = node.querySelector('[data-rot-deg-label]');
               if (degLabel) degLabel.textContent = `${nextRot}°`;
+              const counterNodes = node.querySelectorAll('[data-rot-counter]');
+              for (let c = 0; c < counterNodes.length; c++) {
+                (counterNodes[c] as HTMLElement).style.transform = `rotate(${-nextRot}deg)`;
+              }
+              const nextRad = (nextRot * Math.PI) / 180;
+              const absSin = Math.abs(Math.sin(nextRad));
+              const absCos = Math.abs(Math.cos(nextRad));
+              const degWrap = node.querySelector('[data-rot-deg-wrap]') as HTMLElement | null;
+              if (degWrap) {
+                degWrap.style.marginBottom = `${Math.round(6 + 10 * absSin)}px`;
+              }
+              const tpOffset = node.querySelector('[data-toolpath-offset]') as HTMLElement | null;
+              if (tpOffset) {
+                const tpW = Number(tpOffset.dataset.tpW) || 0;
+                const tpH = Number(tpOffset.dataset.tpH) || 0;
+                const tpFy = Number(tpOffset.dataset.tpFy) || 1;
+                const tpBzf = Number(tpOffset.dataset.tpBzf) || 1;
+                const tpSel = tpOffset.dataset.tpSel === '1';
+                const aabbHalfY = (tpW * absSin + tpH * absCos) / 2;
+                const handleDirY = -tpFy * Math.cos(nextRad);
+                const placeBelow = tpSel && handleDirY <= 0;
+                const gapPx = 10 * tpBzf;
+                const offY = Math.round((placeBelow ? aabbHalfY + gapPx : -(aabbHalfY + gapPx)) * 10) / 10;
+                tpOffset.style.transformOrigin = placeBelow ? 'top center' : 'bottom center';
+                tpOffset.style.transform = `translateY(${offY}px) translate(-50%, ${placeBelow ? '0%' : '-100%'}) scale(${tpBzf})`;
+              }
             }
           }
         });
@@ -7137,6 +7274,92 @@ export default function App() {
     setPan({ x: 0, y: 0 });
   };
 
+  // Isolated AutoCAD-style Controls Layer (zero modification to existing handlers)
+  const cadControlsStateRef = useRef({
+    canvasItems,
+    selectedItemIds,
+    zoom,
+    pan,
+    pxPerMm,
+    sheetWidth: nestingConfig.sheetWidth,
+    sheetHeight: nestingConfig.sheetHeight,
+    isSpaceHandHeld,
+    isPanning,
+    boxZoomActive,
+    isDraggingCanvasItem,
+    isRotatingCanvasItem,
+    isResizingCanvasItem,
+  });
+  cadControlsStateRef.current = {
+    canvasItems,
+    selectedItemIds,
+    zoom,
+    pan,
+    pxPerMm,
+    sheetWidth: nestingConfig.sheetWidth,
+    sheetHeight: nestingConfig.sheetHeight,
+    isSpaceHandHeld,
+    isPanning,
+    boxZoomActive,
+    isDraggingCanvasItem,
+    isRotatingCanvasItem,
+    isResizingCanvasItem,
+  };
+
+  useEffect(() => {
+    if (!ENABLE_CAD_CONTROLS) return;
+    const viewportEl = canvasViewportRef.current;
+    if (!viewportEl) return;
+    const handle = initAxisCadControls(viewportEl, {
+      isDisabled: () => hydrationGuardRef.current.isHydrating(),
+      isPanModeActive: () =>
+        cadControlsStateRef.current.isSpaceHandHeld || cadControlsStateRef.current.isPanning,
+      isActiveToolBlocking: () =>
+        cadControlsStateRef.current.boxZoomActive ||
+        cadControlsStateRef.current.isDraggingCanvasItem ||
+        cadControlsStateRef.current.isRotatingCanvasItem ||
+        cadControlsStateRef.current.isResizingCanvasItem,
+      getItems: () => cadControlsStateRef.current.canvasItems,
+      getSelectedIds: () => cadControlsStateRef.current.selectedItemIds,
+      getViewportTransform: () => {
+        const s = cadControlsStateRef.current;
+        return {
+          zoom: s.zoom,
+          panX: s.pan.x,
+          panY: s.pan.y,
+          pxPerMm: s.pxPerMm,
+          sheetWidthMm: s.sheetWidth,
+          sheetHeightMm: s.sheetHeight,
+        };
+      },
+      onSelectionChange: (ids) => {
+        if (!ids || ids.length === 0) {
+          setSelectedItemId(null);
+          setSelectedItemIds([]);
+        } else {
+          setSelectedItemIds(ids);
+          setSelectedItemId(ids[0]);
+        }
+      },
+      onViewportChange: ({ zoom: nextZ, panX, panY }) => {
+        setZoom(nextZ);
+        setPan({ x: panX, y: panY });
+      },
+      // Conflict guards: disable handlers already wired in App.tsx to prevent duplicate firing
+      enableWindowCrossingSelection: true,
+      enableEmptyClickDeselect: true,
+      enableMiddleDoubleClickZoomExtents: true,
+      enableEscape: true,
+      enableWheelZoom: false,
+      enableMiddleMousePan: false,
+      enableSpacePan: false,
+      enableDelete: false,
+      enableArrows: false,
+      enableSelectAll: false,
+    });
+    return () => handle.dispose();
+  }, [activeTab]);
+
   // Focus & Center the Selected Element (or All Elements) in the Middle of the Screen (Shortcut: Z)
   const handleFocusSelectedOnScreen = (forceAllItems = false) => {
     if (canvasItems.length === 0) {
@@ -7275,6 +7498,60 @@ export default function App() {
   }, [canvasItems, activePresetId]);
 
   const selectedItemIdSet = useMemo(() => new Set(selectedItemIds), [selectedItemIds]);
+
+  // Heavy-File Spatial Index & Viewport Culling (accelerates 150-1000+ part canvases to locked 60fps)
+  const isHeavyCanvas = canvasItems.length > 60;
+  const suspendHeavyHitTest =
+    canvasItems.length > 150 && (isPanning || isFastViewportMoving);
+  const canvasSpatialIndex = useMemo(() => {
+    if (canvasItems.length <= 60) return null;
+    const grid = new SpatialGridIndex(200);
+    const entries = new Array(canvasItems.length);
+    for (let i = 0; i < canvasItems.length; i++) {
+      const ci = canvasItems[i];
+      const b = getItemVisualBox(ci);
+      entries[i] = { id: ci.id, minX: b.left, minY: b.top, maxX: b.right, maxY: b.bottom };
+    }
+    grid.rebuild(entries);
+    return grid;
+  }, [canvasItems, pxPerMm]);
+
+  const visibleCanvasItems = useMemo(() => {
+    if (canvasItems.length <= 80 || !canvasSpatialIndex) return canvasItems;
+    const safeZoom = Math.max(0.08, zoom);
+    const overscanWorld = 240 / safeZoom;
+    const halfW = (viewportSize.width * 0.5) / safeZoom;
+    const halfH = (viewportSize.height * 0.5) / safeZoom;
+    const centerWorldX = -pan.x / safeZoom;
+    const centerWorldY = -pan.y / safeZoom;
+    const inViewIds = canvasSpatialIndex.queryRect(
+      centerWorldX - halfW - overscanWorld,
+      centerWorldY - halfH - overscanWorld,
+      centerWorldX + halfW + overscanWorld,
+      centerWorldY + halfH + overscanWorld
+    );
+    return canvasItems.filter(
+      (ci) =>
+        inViewIds.has(ci.id) ||
+        ci.id === selectedItemId ||
+        selectedItemIdSet.has(ci.id) ||
+        ((isDraggingCanvasItem || isRotatingCanvasItem || isResizingCanvasItem) &&
+          draggingItemRef.current?.id === ci.id)
+    );
+  }, [
+    canvasItems,
+    canvasSpatialIndex,
+    viewportSize.width,
+    viewportSize.height,
+    pan.x,
+    pan.y,
+    zoom,
+    selectedItemId,
+    selectedItemIdSet,
+    isDraggingCanvasItem,
+    isRotatingCanvasItem,
+    isResizingCanvasItem,
+  ]);
 
   const memoizedCanvasSvgCache = useMemo(() => {
     const items = canvasItemsRef.current;
@@ -10330,6 +10607,7 @@ export default function App() {
               nfpDebugItems={memoizedNfpDebugItems}
               strategyRecommendation={memoizedStrategyRecommendation}
               liveConvergenceLog={liveConvergenceLog}
+              activeWorkers={activeCpuWorkers}
               compactFirstWeight={compactFirstWeight}
               onChangeCompactFirstWeight={(nextW) => setCompactFirstWeight(nextW)}
               onStopNesting={() => handleStopAutoNesting()}
@@ -11715,7 +11993,7 @@ export default function App() {
                   </Suspense>
                 )}
 
-                {canvasItems.map((item, itemIdx) => {
+                {visibleCanvasItems.map((item, itemIdx) => {
                   const isLocked = Boolean(item.locked);
                   const isPrimarySelected = !isLocked && item.id === selectedItemId;
                   const isMultiSelected = !isLocked && selectedItemIdSet.has(item.id);
@@ -11847,6 +12125,7 @@ export default function App() {
                           transform: `translate3d(${item.x}px, ${item.y}px, 0) rotate(${item.rotation}deg) scale(${renderScaleX}, ${renderScaleY})`,
                           transformOrigin: 'center center',
                           willChange: isSelected ? 'transform' : undefined,
+                          contain: isHeavyCanvas && !isSelected ? 'layout style' : undefined,
                           '--cad-inv-zoom': String(
                             1 / Math.max(0.05, zoom * Math.max(Math.abs(itemScaleX), Math.abs(itemScaleY)))
                           ),
@@ -11854,6 +12133,8 @@ export default function App() {
                       }
                       className={`cad-item-layer group/caditem absolute p-0 transition-colors ${
                         memoizedCanvasSvgCache.isBoxFaceById.get(item.id) ? 'cad-box-face-item ' : ''
+                      }${
+                        suspendHeavyHitTest && !isSelected ? 'pointer-events-none ' : ''
                       }${
                         isLocked
                           ? 'pointer-events-none bg-transparent opacity-85 z-0 select-none'
@@ -11955,7 +12236,14 @@ export default function App() {
                           مجموعة (GROUP)
                         </span>
                       )}
-                      {isSelected && !isLocked && (
+                      {isSelected && !isLocked && (() => {
+                        const isThisItemRotating = isRotatingCanvasItem && selectedItemId === item.id;
+                        const isToolpathBadgeShown = toolpathModeEnabled && showToolpathSequenceNumbers;
+                        const handleZoomFactor = Math.max(0.75, Math.min(1.4, 1 / Math.max(0.05, zoom)));
+                        const handleScaleX = inverseScaleX * handleZoomFactor;
+                        const handleScaleY = inverseScaleY * handleZoomFactor;
+                        const stemHeightPx = isToolpathBadgeShown ? 22 : 14;
+                        return (
                         <div
                           onMouseDown={(e) => {
                             if (e.button !== 0) return;
@@ -12024,65 +12312,119 @@ export default function App() {
                           }}
                           title="اسحب لتدوير العنصر بحرية (Shift للتقريب كل 15° | نقر مزدوج لإعادة الضبط إلى 0°)"
                           style={{
-                            transform: `translateX(-50%) scale(${inverseScaleX}, ${inverseScaleY})`,
+                            transform: `translate(-50%, -100%) scale(${handleScaleX}, ${handleScaleY})`,
                             transformOrigin: 'bottom center',
                           }}
-                          className="pointer-events-auto absolute -top-12 left-1/2 flex flex-col items-center z-40 select-none group/rot"
+                          className={`pointer-events-auto absolute top-0 left-1/2 flex flex-col items-center select-none group/rot ${
+                            isThisItemRotating ? 'z-[60]' : 'z-[45]'
+                          }`}
                         >
                           <div
-                            dir="ltr"
-                            data-rot-deg-label="true"
-                            className={`cad-elevated-overlay mb-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-extrabold border whitespace-nowrap transition-all ${
-                              isRotatingCanvasItem && selectedItemId === item.id
-                                ? 'bg-amber-400 text-slate-950 border-amber-200 scale-105'
-                                : 'bg-[#0C1322]/96 text-sky-200 border-sky-400/80 opacity-95 group-hover/rot:opacity-100 group-hover/rot:border-amber-300 group-hover/rot:text-amber-300'
-                            }`}
+                            data-rot-counter="true"
+                            data-rot-deg-wrap="true"
+                            style={{
+                              transform: `rotate(${-item.rotation}deg)`,
+                              transformOrigin: 'center center',
+                              marginBottom: `${Math.round(6 + 10 * Math.abs(Math.sin(((item.rotation || 0) * Math.PI) / 180)))}px`,
+                            }}
+                            className="flex items-center justify-center pointer-events-none"
                           >
-                            {Math.round((item.rotation || 0) * 10) / 10}°
+                            <div
+                              dir="ltr"
+                              data-rot-deg-label="true"
+                              className={`cad-elevated-overlay px-1.5 py-0.5 rounded text-[10px] font-mono font-extrabold tabular-nums border whitespace-nowrap transition-colors ${
+                                isThisItemRotating
+                                  ? 'bg-amber-400 text-slate-950 border-white shadow-[0_2px_10px_rgba(251,191,36,0.55)]'
+                                  : 'bg-[#070B14]/98 text-sky-200 border-sky-400/85 opacity-95 group-hover/rot:opacity-100 group-hover/rot:border-amber-300 group-hover/rot:text-amber-200'
+                              }`}
+                            >
+                              {Math.round((item.rotation || 0) * 10) / 10}°
+                            </div>
                           </div>
                           <div
                             className={`cad-elevated-overlay w-6 h-6 rounded-full flex items-center justify-center border-2 transition-transform cursor-grab active:cursor-grabbing ${
-                              isRotatingCanvasItem && selectedItemId === item.id
+                              isThisItemRotating
                                 ? 'bg-amber-400 text-slate-950 border-white scale-110'
                                 : 'bg-[#0C1322] hover:bg-sky-400 text-sky-300 hover:text-slate-950 border-sky-400 hover:border-amber-300 hover:scale-110'
                             }`}
                           >
                             <i className="fa-solid fa-arrows-rotate text-[11px]" />
                           </div>
-                          <div className="w-px h-3.5 border-l border-dashed border-sky-400/85 pointer-events-none" />
+                          <div
+                            style={{ height: `${stemHeightPx}px` }}
+                            className="w-px border-l border-dashed border-sky-400/85 pointer-events-none"
+                          />
                         </div>
-                      )}
+                        );
+                      })()}
                       {/* Toolpath Sequence Number & Layer Telemetry Badge (#1, #2, CUT / SCORE) */}
-                      {toolpathModeEnabled && showToolpathSequenceNumbers && (
+                      {toolpathModeEnabled && showToolpathSequenceNumbers && (() => {
+                        const rad = ((item.rotation || 0) * Math.PI) / 180;
+                        const wUnscaled = Math.max(2, item.widthMm * pxPerMm) * Math.abs(itemScaleX);
+                        const hUnscaled = Math.max(2, item.heightMm * pxPerMm) * Math.abs(itemScaleY);
+                        const aabbHalfY = (wUnscaled * Math.abs(Math.sin(rad)) + hUnscaled * Math.abs(Math.cos(rad))) / 2;
+                        const fySign = item.flipY ? -1 : 1;
+                        const avoidRotateHandle = isSelected && !isLocked;
+                        const handleDirY = -fySign * Math.cos(rad);
+                        const placeBelow = avoidRotateHandle && handleDirY <= 0;
+                        const badgeZoomFactor = Math.max(0.75, Math.min(1.35, 1 / Math.max(0.05, zoom)));
+                        const gapPx = 10 * badgeZoomFactor;
+                        const offsetY = Math.round((placeBelow ? aabbHalfY + gapPx : -(aabbHalfY + gapPx)) * 10) / 10;
+                        return (
                         <div
                           dir="ltr"
                           style={{
-                            transform: `scale(${inverseScaleX}, ${inverseScaleY}) rotate(${-item.rotation}deg)`,
-                            transformOrigin: 'top left',
+                            transform: `scale(${inverseScaleX}, ${inverseScaleY})`,
+                            transformOrigin: '0 0',
                           }}
-                          className="pointer-events-none absolute -top-3 -left-3 z-40 flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#091224]/95 border border-sky-400/80 shadow-[0_0_12px_rgba(0,210,255,0.4)] font-mono text-[10px] whitespace-nowrap"
+                          className={`pointer-events-none absolute top-1/2 left-1/2 w-0 h-0 ${
+                            isSelected ? 'z-[35]' : 'z-30'
+                          }`}
                         >
-                          <span className="px-1 py-0.2 rounded bg-sky-500 text-slate-950 font-extrabold">
-                            #{itemIdx + 1}
-                          </span>
-                          <span className="text-[#ff2e4c] font-bold" title="مسارات القص (CUT)">
-                            C:{toolpathItemsSummary[itemIdx]?.cutCount ?? 1}
-                          </span>
-                          {(toolpathItemsSummary[itemIdx]?.scoreCount ?? 0) > 0 && (
-                            <span className="text-[#00d2ff] font-bold" title="عناصر الترقيم والتحديد (SCORE)">
-                              S:{toolpathItemsSummary[itemIdx]?.scoreCount}
-                            </span>
-                          )}
-                          {(toolpathItemsSummary[itemIdx]?.engraveCount ?? 0) > 0 && (
-                            <span className="text-amber-300 font-bold" title="عناصر الحفر (ENGRAVE)">
-                              E:{toolpathItemsSummary[itemIdx]?.engraveCount}
-                            </span>
-                          )}
-                          <span className="text-slate-400">
-                            {toolpathItemsSummary[itemIdx]?.estimatedSeconds ?? 1}s
-                          </span>
+                          <div
+                            data-rot-counter="true"
+                            style={{
+                              transform: `rotate(${-item.rotation}deg)`,
+                              transformOrigin: '0 0',
+                            }}
+                          >
+                            <div
+                              data-toolpath-offset="true"
+                              data-tp-w={Math.round(wUnscaled * 10) / 10}
+                              data-tp-h={Math.round(hUnscaled * 10) / 10}
+                              data-tp-fy={fySign}
+                              data-tp-bzf={Math.round(badgeZoomFactor * 1000) / 1000}
+                              data-tp-sel={avoidRotateHandle ? '1' : '0'}
+                              style={{
+                                transform: `translateY(${offsetY}px) translate(-50%, ${placeBelow ? '0%' : '-100%'}) scale(${badgeZoomFactor})`,
+                                transformOrigin: placeBelow ? 'top center' : 'bottom center',
+                              }}
+                              className="w-max flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#091224]/95 border border-sky-400/80 shadow-[0_0_12px_rgba(0,210,255,0.4)] font-mono text-[10px] whitespace-nowrap"
+                            >
+                              <span className="px-1 py-0.2 rounded bg-sky-500 text-slate-950 font-extrabold">
+                                #{itemIdx + 1}
+                              </span>
+                              <span className="text-[#ff2e4c] font-bold" title="مسارات القص (CUT)">
+                                C:{toolpathItemsSummary[itemIdx]?.cutCount ?? 1}
+                              </span>
+                              {(toolpathItemsSummary[itemIdx]?.scoreCount ?? 0) > 0 && (
+                                <span className="text-[#00d2ff] font-bold" title="عناصر الترقيم والتحديد (SCORE)">
+                                  S:{toolpathItemsSummary[itemIdx]?.scoreCount}
+                                </span>
+                              )}
+                              {(toolpathItemsSummary[itemIdx]?.engraveCount ?? 0) > 0 && (
+                                <span className="text-amber-300 font-bold" title="عناصر الحفر (ENGRAVE)">
+                                  E:{toolpathItemsSummary[itemIdx]?.engraveCount}
+                                </span>
+                              )}
+                              <span className="text-slate-400">
+                                {toolpathItemsSummary[itemIdx]?.estimatedSeconds ?? 1}s
+                              </span>
+                            </div>
+                          </div>
                         </div>
-                      )}
+                        );
+                      })()}
                       {memoizedCanvasSvgCache.surfaceById.get(item.id) ?? (
                         <CanvasSvgSurface
                           svg={item.svg}

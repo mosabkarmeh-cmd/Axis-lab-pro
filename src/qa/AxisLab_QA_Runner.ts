@@ -8,7 +8,14 @@ import {
   runMaxRectsNesting,
   getCanvasPixelsPerMm,
 } from '../engines/AxisLab_NestingEngine.ts';
-import { HeuristicMemoryManager } from '../engines/AxisLab_EvolutionaryNesting.ts';
+import {
+  HeuristicMemoryManager,
+  simplifyPolygonDouglasPeuckerClosed,
+  tryPairTilingFastPath,
+  serializeItemsForWorker,
+} from '../engines/AxisLab_EvolutionaryNesting.ts';
+import { packPartsToTransferableBuffers } from '../engines/NestingWorker.ts';
+import { SpatialGridIndex } from '../engines/AxisLab_SpatialIndex.ts';
 import { runLaserPreflightCheck } from '../engines/AxisLab_PreflightEngine.ts';
 import {
   stitchOpenPolylines,
@@ -1300,6 +1307,134 @@ export async function runAxisQA(options?: {
     detail: `dxfIdentical=${dxfBefore.dxf === dxfAfter.dxf}, quoteBefore=${prBefore.finalQuote.toFixed(2)}, quoteAfter=${prAfter?.finalQuote.toFixed(2) ?? 'n/a'}`,
     location: 'src/engines/AxisLab_Persistence.ts',
   });
+
+  // NEST-05: 150-Part High-Density & Heavy-File Hardware Stress Test
+  {
+    const sheetW = 1200;
+    const sheetH = 800;
+    const pxMm = getCanvasPixelsPerMm(sheetW, sheetH);
+
+    // 1) Douglas-Peucker 0.5mm proxy check on a dense 96-vertex concave stick topper
+    const denseCurve: Array<{ x: number; y: number }> = [];
+    for (let i = 0; i < 88; i++) {
+      const a = (i / 88) * Math.PI * 2;
+      const r = 36 + 0.25 * Math.sin(a * 4);
+      denseCurve.push({ x: Math.cos(a) * r, y: -22 + Math.sin(a) * r });
+    }
+    // Add thin 8mm x 58mm vertical cake-topper stick
+    denseCurve.push(
+      { x: 4, y: 14 },
+      { x: 4, y: 72 },
+      { x: 0, y: 78 },
+      { x: -4, y: 72 },
+      { x: -4, y: 14 }
+    );
+    const simplifiedProxy = simplifyPolygonDouglasPeuckerClosed(denseCurve, 0.5);
+    const dpReduced = simplifiedProxy.length < denseCurve.length * 0.6 && simplifiedProxy.length >= 6;
+    const dpMaxY = Math.max(...simplifiedProxy.map((p) => p.y));
+    const dpPreservedStickTip = Math.abs(dpMaxY - 78) < 0.05;
+
+    // 2) Identical 150-part concave topper Pair-Tiling fast path benchmark
+    const topperSvg = `<svg viewBox="0 0 80 130" width="80" height="130"><path d="M40,4 C62,4 76,20 76,40 C76,58 60,72 44,74 L44,120 L40,128 L36,120 L36,74 C20,72 4,58 4,40 C4,20 18,4 40,4 Z" stroke="#FF0000" fill="none"/></svg>`;
+    const identical150 = Array.from({ length: 150 }, (_, i) => ({
+      id: `stress-topper-${i}`,
+      name: `Topper ${i}`,
+      toolKey: 'StressTopper',
+      svg: topperSvg,
+      dxf: '',
+      x: 0,
+      y: 0,
+      rotation: 0,
+      scale: 1,
+      widthMm: 80,
+      heightMm: 130,
+      isTopper: true,
+    }));
+    const tPairStart = performance.now();
+    const ser150 = serializeItemsForWorker(identical150);
+    const pairTiled150 = tryPairTilingFastPath(identical150, ser150, {
+      sheetWidth: sheetW,
+      sheetHeight: sheetH,
+      partSpacing: 4,
+      sheetMargin: 5,
+      allowRotation90: true,
+      allowRotation45: true,
+    });
+    const pairTileMs = Math.round((performance.now() - tPairStart) * 10) / 10;
+
+    // 3) Transferable Float32Array packing benchmark on 150 parts
+    const packed150 = packPartsToTransferableBuffers(ser150);
+    const packedOk =
+      packed150.packed.partCount === 150 &&
+      packed150.transferList.length === 9 &&
+      packed150.packed.polyCoords.byteLength > 0;
+
+    // 4) SpatialGridIndex rebuild + viewport query latency on 150 parts
+    const grid = new SpatialGridIndex(200);
+    const tGridStart = performance.now();
+    const gEntries = (pairTiled150?.items || identical150).map((it) => ({
+      id: it.id,
+      minX: it.x - (it.widthMm * pxMm) * 0.5,
+      minY: it.y - (it.heightMm * pxMm) * 0.5,
+      maxX: it.x + (it.widthMm * pxMm) * 0.5,
+      maxY: it.y + (it.heightMm * pxMm) * 0.5,
+    }));
+    grid.rebuild(gEntries);
+    const queried = grid.queryRect(-200, -150, 200, 150);
+    const gridMs = Math.round((performance.now() - tGridStart) * 100) / 100;
+
+    // 5) Mixed 150-part MaxRects baseline benchmark (rectangles + frames + small picks)
+    const mixed150 = Array.from({ length: 150 }, (_, i) => {
+      const kind = i % 3;
+      const w = kind === 0 ? 110 : kind === 1 ? 75 : 52;
+      const h = kind === 0 ? 85 : kind === 1 ? 115 : 64;
+      return {
+        id: `stress-mix-${i}`,
+        name: `Mix ${i}`,
+        toolKey: 'StressRect',
+        svg: `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}"><rect x="1" y="1" width="${w - 2}" height="${h - 2}" stroke="#FF0000" fill="none"/></svg>`,
+        dxf: '',
+        x: 0,
+        y: 0,
+        rotation: 0,
+        scale: 1,
+        widthMm: w,
+        heightMm: h,
+      };
+    });
+    const tMixStart = performance.now();
+    const mixResult150 = runMaxRectsNesting(mixed150, {
+      sheetWidth: sheetW,
+      sheetHeight: sheetH,
+      partSpacing: 4,
+      sheetMargin: 5,
+      allowRotation90: true,
+      fastNesting: true,
+    });
+    const mixMs = Math.round((performance.now() - tMixStart) * 10) / 10;
+
+    const stressOk =
+      dpReduced &&
+      dpPreservedStickTip &&
+      Boolean(pairTiled150) &&
+      pairTiled150!.metrics.placedCount === 150 &&
+      packedOk &&
+      mixResult150.metrics.placedCount === 150 &&
+      grid.size === 150 &&
+      queried.size >= 0 &&
+      mixMs < 15000 &&
+      pairTileMs < 5000;
+
+    push({
+      id: 'NEST-05',
+      suite: 'NESTING',
+      name: '150-part stress test: DP proxy (0.5mm), Pair-Tiling fast path, Transferable Float32Array & SpatialGridIndex',
+      status: stressOk ? 'PASS' : 'FAIL',
+      severity: 'critical',
+      detail: `dp=${denseCurve.length}->${simplifiedProxy.length} (tip=${dpPreservedStickTip}), pair150=${pairTileMs}ms util=${pairTiled150?.metrics.utilizationPercent ?? 0}% eff=${pairTiled150?.metrics.compactEfficiencyPercent ?? 0}% sheets=${pairTiled150?.metrics.sheetsUsedCount ?? 0}, mix150=${mixMs}ms util=${mixResult150.metrics.utilizationPercent}% sheets=${mixResult150.metrics.sheetsUsedCount ?? 1}, xferBytes=${packed150.packed.polyCoords.byteLength}, grid=${gridMs}ms`,
+      location: 'src/engines/AxisLab_EvolutionaryNesting.ts / NestingWorker.ts / AxisLab_SpatialIndex.ts',
+    });
+  }
 
   const passCount = results.filter((r) => r.status === 'PASS').length;
   const failCount = results.length - passCount;

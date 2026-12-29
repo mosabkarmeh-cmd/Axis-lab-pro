@@ -317,13 +317,13 @@ export const PreflightCanvasOverlay: React.FC<{
       viewBox={`${-spanW / 2} ${-spanH / 2} ${spanW} ${spanH}`}
       className="absolute pointer-events-none z-40 overflow-visible"
     >
-      {report.issues.map((issue) => {
+      {report.issues.map((issue, issueIdx) => {
         const isErr = issue.severity === 'ERROR';
         const isFocused = focusedIssueId === issue.id;
         const color = isErr ? '#FB7185' : '#FBBF24';
         const r = (isFocused ? issue.markerRadiusPx * 1.35 : issue.markerRadiusPx) * invZoom;
         return (
-          <g key={`pfm_${issue.id}`} transform={`translate(${issue.pointPx.x}, ${issue.pointPx.y})`}>
+          <g key={`pfm_${issue.id}_${issueIdx}`} transform={`translate(${issue.pointPx.x}, ${issue.pointPx.y})`}>
             <circle
               r={r}
               fill={isErr ? 'rgba(251, 113, 133, 0.14)' : 'rgba(251, 191, 36, 0.12)'}

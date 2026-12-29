@@ -1547,6 +1547,298 @@ export function buildSpecializedBoxAssembly3D(
     };
   }
 
+  if (toolKey === 'SnapFitRelayEnclosure' || toolKey === 'TwoPartJewelryVaultBox' || toolKey === 'CableOrganizerDockBox') {
+    const isRelay = toolKey === 'SnapFitRelayEnclosure';
+    const isVault = toolKey === 'TwoPartJewelryVaultBox';
+    const isCable = toolKey === 'CableOrganizerDockBox';
+    const joinOpts = {
+      fingerMode,
+      fitTolerance: paramValues.fitTolerance,
+      jointClearance: paramValues.jointClearance,
+      kerfCompensationPercent: paramValues.kerfCompensationPercent,
+      fingerDepthAllowance: paramValues.fingerDepthAllowance,
+    };
+    const built = BoxMakerEngine.buildBoxPanels(W, D, H, t, 14, kerf, !isCable, joinOpts);
+
+    for (const p of built.panels) {
+      const key = p.label.toUpperCase();
+      if (key === 'BOTTOM') {
+        const bottomShape = panelPtsToHorizontalShape(p.pts, p.ox, p.oy, p.w, p.h);
+        if (isCable && p.w > 50 && p.h > 40) {
+          for (let v = -1; v <= 1; v++) {
+            addRoundedRectHole2D(bottomShape, 0, v * 12, Math.min(p.w * 0.5, 90), 3.4, 1.7);
+          }
+        }
+        registerExtrudedPart(ctx, {
+          id: 'BOTTOM',
+          label: 'BOTTOM',
+          labelAr: 'القاعدة',
+          role: 'bottom',
+          shape: bottomShape,
+          depth: t,
+          basePos: new THREE.Vector3(0, 0, 0),
+          rotEuler: new THREE.Euler(-Math.PI / 2, 0, 0),
+          explodeDir: new THREE.Vector3(0, -0.75, 0),
+          widthMm: p.w,
+          heightMm: p.h,
+          tabsX: p.tabsX,
+          tabsY: p.tabsY,
+        });
+      } else if (key === 'TOP') {
+        const topShape = panelPtsToHorizontalShape(p.pts, p.ox, p.oy, p.w, p.h);
+        if (isRelay && p.w > 40 && p.h > 35) {
+          for (let v = -2; v <= 2; v++) {
+            addRoundedRectHole2D(topShape, 0, v * 7.5, Math.min(p.w * 0.48, 72), 2.8, 1.4);
+          }
+        } else if (isVault && String(paramValues.lidWindowStyle || 'rounded') !== 'solid' && String(paramValues.lidWindowStyle || '') !== 'بدون') {
+          const isOval = String(paramValues.lidWindowStyle || '').toLowerCase().includes('oval');
+          const ww = Math.max(20, p.w - 38);
+          const wh = Math.max(18, p.h - 36);
+          addRoundedRectHole2D(topShape, 0, 0, ww, wh, isOval ? Math.min(ww, wh) * 0.48 : 8);
+        }
+        registerExtrudedPart(ctx, {
+          id: 'TOP',
+          label: 'TOP',
+          labelAr: 'الغطاء العلوي',
+          role: 'top',
+          kinematicRole: 'lid',
+          shape: topShape,
+          depth: t,
+          basePos: new THREE.Vector3(0, H - t, 0),
+          rotEuler: new THREE.Euler(-Math.PI / 2, 0, 0),
+          explodeDir: new THREE.Vector3(0, 1.35, 0),
+          widthMm: p.w,
+          heightMm: p.h,
+          tabsX: p.tabsX,
+          tabsY: p.tabsY,
+        });
+      } else if (key === 'FRONT' || key === 'BACK') {
+        const s = panelPtsToVerticalShape(p.pts, p.ox, p.oy, p.w, p.h);
+        if (isRelay && key === 'FRONT' && p.w > 40 && p.h > 24) {
+          const gCount = Math.max(0, Math.min(6, Math.round(Number(paramValues.glandCount ?? 3))));
+          const gDia = Math.max(6, Math.min(20, Number(paramValues.glandDiameter) || 12));
+          for (let i = 0; i < gCount; i++) {
+            const gx = gCount === 1 ? 0 : -p.w * 0.28 + (i / (gCount - 1)) * p.w * 0.56;
+            const ch = new THREE.Path();
+            ch.absarc(gx, p.h * 0.48, Math.min(gDia / 2, p.h * 0.28), 0, Math.PI * 2, true);
+            s.holes.push(ch);
+          }
+        } else if (isRelay && key === 'BACK' && p.w > 40 && p.h > 24) {
+          addRoundedRectHole2D(s, -p.w * 0.18, p.h * 0.48, 16, 10, 2);
+          addRoundedRectHole2D(s, p.w * 0.18, p.h * 0.48, 12, 12, 6);
+        } else if (isCable && key === 'FRONT' && p.w > 60 && p.h > 30) {
+          addRoundedRectHole2D(s, 0, p.h * 0.72, Math.min(26, p.w * 0.2), 14, 5);
+        }
+        registerExtrudedPart(ctx, {
+          id: key,
+          label: key,
+          labelAr: key === 'FRONT' ? 'الواجهة الأمامية' : 'الواجهة الخلفية',
+          role: key === 'FRONT' ? 'front' : 'back',
+          shape: s,
+          depth: t,
+          basePos: new THREE.Vector3(0, 0, key === 'FRONT' ? D / 2 - t : -D / 2),
+          rotEuler: new THREE.Euler(0, 0, 0),
+          explodeDir: new THREE.Vector3(0, 0, key === 'FRONT' ? 1 : -1),
+          widthMm: p.w,
+          heightMm: p.h,
+          tabsX: p.tabsX,
+          tabsY: p.tabsY,
+        });
+      } else if (key === 'LEFT' || key === 'RIGHT') {
+        const s = panelPtsToVerticalShape(p.pts, p.ox, p.oy, p.w, p.h);
+        if (isCable && p.w > 40 && p.h > 30) {
+          addRoundedRectHole2D(s, 0, p.h * 0.36, Math.min(36, p.w * 0.36), Math.min(22, p.h * 0.28), 6);
+        }
+        registerExtrudedPart(ctx, {
+          id: key,
+          label: key,
+          labelAr: key === 'LEFT' ? 'الجانب الأيسر' : 'الجانب الأيمن',
+          role: key === 'LEFT' ? 'left' : 'right',
+          shape: s,
+          depth: t,
+          basePos: new THREE.Vector3(key === 'LEFT' ? -W / 2 : W / 2 - t, 0, 0),
+          rotEuler: new THREE.Euler(0, Math.PI / 2, 0),
+          explodeDir: new THREE.Vector3(key === 'LEFT' ? -1 : 1, 0, 0),
+          widthMm: p.w,
+          heightMm: p.h,
+          tabsX: p.tabsX,
+          tabsY: p.tabsY,
+        });
+      }
+    }
+
+    if (isVault) {
+      const trayClear = Math.max(0.2, Math.min(2.5, Number(paramValues.trayClearance) || 0.8));
+      const trayRatio = Math.max(0.28, Math.min(0.55, Number(paramValues.trayHeightRatio) || 0.38));
+      const trayW = Math.max(40, W - 2 * t - 2 * trayClear);
+      const trayD = Math.max(30, D - 2 * t - 2 * trayClear);
+      const trayH = Math.max(18, H * trayRatio);
+      const trayY = H - t - trayH;
+      const trayShape = makeCenteredRectShape(trayW, trayD, 3);
+      registerExtrudedPart(ctx, {
+        id: 'INNER_TRAY',
+        label: 'INNER TRAY',
+        labelAr: 'الصينية الداخلية',
+        role: 'divider',
+        shape: trayShape,
+        depth: t,
+        basePos: new THREE.Vector3(0, trayY, 0),
+        rotEuler: new THREE.Euler(-Math.PI / 2, 0, 0),
+        explodeDir: new THREE.Vector3(0, 0.72, 0),
+        widthMm: trayW,
+        heightMm: trayD,
+      });
+    } else if (isCable) {
+      const lidClear = Math.max(0.15, Math.min(2.0, Number(paramValues.lidClearance) || 0.45));
+      const lidW = Math.max(40, W - 2 * t - 2 * lidClear);
+      const lidD = Math.max(30, D - 2 * t - 2 * lidClear);
+      const lidShape = makeCenteredRectShape(lidW, lidD, 4);
+      const slotCount = Math.max(2, Math.min(8, Math.round(Number(paramValues.cableSlotCount ?? 4))));
+      const slotW = Math.max(6, Math.min(20, Number(paramValues.cableSlotWidth) || 11));
+      const slotSpan = Math.min(lidW * 0.74, slotCount * (slotW + 18));
+      for (let i = 0; i < slotCount; i++) {
+        const sx = slotCount === 1 ? 0 : -slotSpan / 2 + (i / (slotCount - 1)) * slotSpan;
+        addRoundedRectHole2D(lidShape, sx, -lidD * 0.22, slotW, Math.min(26, lidD * 0.34), Math.min(slotW / 2, 5));
+      }
+      registerExtrudedPart(ctx, {
+        id: 'SLOTTED_LID',
+        label: 'SLOTTED LID',
+        labelAr: 'غطاء الكوابل المثقب',
+        role: 'top',
+        kinematicRole: 'lid',
+        shape: lidShape,
+        depth: t,
+        basePos: new THREE.Vector3(0, H - t, 0),
+        rotEuler: new THREE.Euler(-Math.PI / 2, 0, 0),
+        explodeDir: new THREE.Vector3(0, 1.35, 0),
+        widthMm: lidW,
+        heightMm: lidD,
+      });
+    }
+
+    const labelAr = isRelay
+      ? 'علبة ريليه وإلكترونيات بتشبيك'
+      : isVault
+      ? 'صندوق مجوهرات بطبقتين وصينية'
+      : 'منظم كوابل ومأخذ مكتبي';
+
+    return {
+      outerW: W,
+      outerD: D,
+      outerH: H,
+      thickness: t,
+      summaryText: `${labelAr} (${Math.round(W)} × ${Math.round(D)} × ${Math.round(H)} مم)`,
+    };
+  }
+
+  if (toolKey === 'AngledInstrumentConsole') {
+    const backH = Math.max(55, Number(paramValues.backHeight) || 95);
+    const frontH = Math.max(24, Math.min(backH - 18, Number(paramValues.frontHeight) || 44));
+    const slopeLen = Math.hypot(D - 2 * t, backH - frontH);
+    const slopeAngle = Math.atan2(backH - frontH, Math.max(1, D - 2 * t));
+    const hasDisplay =
+      !String(paramValues.displayCutout || '').toLowerCase().includes('none') &&
+      !String(paramValues.displayCutout || '').includes('بدون');
+
+    registerExtrudedPart(ctx, {
+      id: 'CONSOLE_BASE',
+      label: 'BASE',
+      labelAr: 'القاعدة',
+      role: 'bottom',
+      shape: makeCenteredRectShape(W, D),
+      depth: t,
+      basePos: new THREE.Vector3(0, 0, 0),
+      rotEuler: new THREE.Euler(-Math.PI / 2, 0, 0),
+      explodeDir: new THREE.Vector3(0, -0.75, 0),
+      widthMm: W,
+      heightMm: D,
+    });
+
+    registerExtrudedPart(ctx, {
+      id: 'CONSOLE_BACK',
+      label: 'BACK WALL',
+      labelAr: 'الجدار الخلفي',
+      role: 'back',
+      shape: makeBottomAnchoredRectShape(W, backH),
+      depth: t,
+      basePos: new THREE.Vector3(0, 0, -D / 2),
+      rotEuler: new THREE.Euler(0, 0, 0),
+      explodeDir: new THREE.Vector3(0, 0, -1),
+      widthMm: W,
+      heightMm: backH,
+    });
+
+    registerExtrudedPart(ctx, {
+      id: 'CONSOLE_FRONT',
+      label: 'FRONT WALL',
+      labelAr: 'الجدار الأمامي',
+      role: 'front',
+      shape: makeBottomAnchoredRectShape(W, frontH),
+      depth: t,
+      basePos: new THREE.Vector3(0, 0, D / 2 - t),
+      rotEuler: new THREE.Euler(0, 0, 0),
+      explodeDir: new THREE.Vector3(0, 0, 1),
+      widthMm: W,
+      heightMm: frontH,
+    });
+
+    for (const side of ['LEFT', 'RIGHT'] as const) {
+      const trap = new THREE.Shape();
+      trap.moveTo(-D / 2, 0);
+      trap.lineTo(D / 2, 0);
+      trap.lineTo(D / 2, backH);
+      trap.lineTo(-D / 2, frontH);
+      trap.closePath();
+      registerExtrudedPart(ctx, {
+        id: `CONSOLE_${side}`,
+        label: `${side} WALL`,
+        labelAr: side === 'LEFT' ? 'الجانب الأيسر' : 'الجانب الأيمن',
+        role: side === 'LEFT' ? 'left' : 'right',
+        shape: trap,
+        depth: t,
+        basePos: new THREE.Vector3(side === 'LEFT' ? -W / 2 : W / 2 - t, 0, 0),
+        rotEuler: new THREE.Euler(0, Math.PI / 2, 0),
+        explodeDir: new THREE.Vector3(side === 'LEFT' ? -1 : 1, 0, 0),
+        widthMm: D,
+        heightMm: backH,
+      });
+    }
+
+    const faceShape = makeCenteredRectShape(W, slopeLen, 2);
+    if (hasDisplay && W > 60 && slopeLen > 45) {
+      addRoundedRectHole2D(faceShape, 0, slopeLen * 0.16, Math.min(W * 0.56, 98), Math.min(slopeLen * 0.34, 42), 3);
+    }
+    const dialCount = Math.max(0, Math.min(8, Math.round(Number(paramValues.dialCount ?? 3))));
+    for (let i = 0; i < dialCount; i++) {
+      const dx = dialCount === 1 ? 0 : -W * 0.28 + (i / (dialCount - 1)) * W * 0.56;
+      const dh = new THREE.Path();
+      dh.absarc(dx, -slopeLen * 0.18, 5, 0, Math.PI * 2, true);
+      faceShape.holes.push(dh);
+    }
+    registerExtrudedPart(ctx, {
+      id: 'CONSOLE_FACE',
+      label: 'CONTROL FACE',
+      labelAr: 'واجهة التحكم المائلة',
+      role: 'top',
+      kinematicRole: 'lid',
+      shape: faceShape,
+      depth: t,
+      basePos: new THREE.Vector3(0, (backH + frontH) * 0.5, 0),
+      rotEuler: new THREE.Euler(-Math.PI / 2 + slopeAngle, 0, 0),
+      explodeDir: new THREE.Vector3(0, 1.25, 0.55),
+      widthMm: W,
+      heightMm: slopeLen,
+    });
+
+    return {
+      outerW: W,
+      outerD: D,
+      outerH: backH,
+      thickness: t,
+      summaryText: `كونسول أجهزة مائل (${Math.round(W)} × ${Math.round(D)} × ${Math.round(frontH)}/${Math.round(backH)} مم)`,
+    };
+  }
+
   return null;
 }
 

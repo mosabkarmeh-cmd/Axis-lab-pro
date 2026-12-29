@@ -1187,15 +1187,30 @@ export class ExpandedCatalogEngines {
     const baseOx = gap;
     const baseOy = gap;
     paths.push({ layer: 'CUT', points: rectPts(baseOx, baseOy, W, D), closed: true });
-    // Perimeter base-to-wall alignment mortises
+    // Perimeter base-to-wall alignment mortises (segmented per column cell so horizontal & vertical slots never cross)
     const slotW = Math.max(0.8, t - kerf);
+    const colXs: number[] = [];
+    for (let c = 1; c < cols; c++) {
+      colXs.push(baseOx + t + (c / cols) * innerW);
+    }
+    const bridgeHalf = slotW * 0.5 + 2.5;
     for (let i = 1; i < tiers; i++) {
       const sy = baseOy + t + i * tierStepD;
-      paths.push({ layer: 'CUT', points: rectPts(baseOx + t + 10, sy - slotW * 0.5, innerW - 20, slotW), closed: true });
+      let segStart = baseOx + t + 10;
+      const segLimit = baseOx + t + innerW - 10;
+      for (const cxSlot of colXs) {
+        const segEnd = cxSlot - bridgeHalf;
+        if (segEnd - segStart >= 6) {
+          paths.push({ layer: 'CUT', points: rectPts(r3(segStart), r3(sy - slotW * 0.5), r3(segEnd - segStart), slotW), closed: true });
+        }
+        segStart = cxSlot + bridgeHalf;
+      }
+      if (segLimit - segStart >= 6) {
+        paths.push({ layer: 'CUT', points: rectPts(r3(segStart), r3(sy - slotW * 0.5), r3(segLimit - segStart), slotW), closed: true });
+      }
     }
-    for (let c = 1; c < cols; c++) {
-      const sx = baseOx + t + (c / cols) * innerW;
-      paths.push({ layer: 'CUT', points: rectPts(sx - slotW * 0.5, baseOy + t + 8, slotW, innerD - 16), closed: true });
+    for (const sx of colXs) {
+      paths.push({ layer: 'CUT', points: rectPts(r3(sx - slotW * 0.5), baseOy + t + 8, slotW, innerD - 16), closed: true });
     }
     labels.push(`<text x="${(baseOx + W * 0.5).toFixed(1)}" y="${(baseOy + D - 5).toFixed(1)}" text-anchor="middle" fill="#38bdf8" font-size="5" font-family="monospace" data-layer="SCORE">BASE (${W}x${D})</text>`);
 
@@ -1254,12 +1269,16 @@ export class ExpandedCatalogEngines {
     let partsCount = 5;
     for (let i = 1; i < tiers; i++) {
       const th = tierHeights[i];
-      paths.push({ layer: 'CUT', points: rectPts(curX, row2Y, innerW, th), closed: true });
-      // Cross slots for vertical column blades
+      const slotDepth = r3(Math.min(th * 0.5, th - 2));
+      const tierPts: [number, number][] = [[curX, row2Y + th], [curX, row2Y]];
       for (let c = 1; c < cols; c++) {
         const sx = curX + (c / cols) * innerW;
-        paths.push({ layer: 'CUT', points: rectPts(sx - slotW * 0.5, row2Y, slotW, th * 0.5), closed: true });
+        const xL = r3(Math.max(curX + 1.5, sx - slotW * 0.5));
+        const xR = r3(Math.min(curX + innerW - 1.5, sx + slotW * 0.5));
+        tierPts.push([xL, row2Y], [xL, r3(row2Y + slotDepth)], [xR, r3(row2Y + slotDepth)], [xR, row2Y]);
       }
+      tierPts.push([curX + innerW, row2Y], [curX + innerW, row2Y + th]);
+      paths.push({ layer: 'CUT', points: tierPts, closed: true });
       labels.push(`<text x="${(curX + innerW * 0.5).toFixed(1)}" y="${(row2Y + th - 5).toFixed(1)}" text-anchor="middle" fill="#38bdf8" font-size="5" font-family="monospace" data-layer="SCORE">TIER ${i}</text>`);
       curX += innerW + gap;
       partsCount++;
@@ -2169,16 +2188,29 @@ export class ExpandedCatalogEngines {
     let partsCount = count;
     if (includeHolder) {
       const hy = maxY + gap + 4;
-      const baseD = D + 14;
+      const baseD = D + 18;
       const bCx = baseD * 0.5;
       const bCy = hy + baseD * 0.5;
-      paths.push({ layer: 'CUT', points: circlePts(bCx, bCy, baseD * 0.5, 48), closed: true });
-      // 4 perimeter holder pillar mortise slots
+      paths.push({ layer: 'CUT', points: circlePts(bCx, bCy, baseD * 0.5, 64), closed: true });
+      // 4 tangentially oriented perimeter holder pillar mortise slots safely inside rim
+      const slotRad = R + 3.2;
+      const slotHalfTang = 5;
+      const slotHalfNorm = 1.5;
       for (let i = 0; i < 4; i++) {
         const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-        const sx = bCx + (R + 3) * Math.cos(a);
-        const sy = bCy + (R + 3) * Math.sin(a);
-        paths.push({ layer: 'CUT', points: rectPts(sx - 5, sy - 1.5, 10, 3), closed: true });
+        const cosA = Math.cos(a);
+        const sinA = Math.sin(a);
+        const tx = -sinA;
+        const ty = cosA;
+        const sx = bCx + slotRad * cosA;
+        const sy = bCy + slotRad * sinA;
+        const slotPts: [number, number][] = [
+          [r3(sx - tx * slotHalfTang - cosA * slotHalfNorm), r3(sy - ty * slotHalfTang - sinA * slotHalfNorm)],
+          [r3(sx + tx * slotHalfTang - cosA * slotHalfNorm), r3(sy + ty * slotHalfTang - sinA * slotHalfNorm)],
+          [r3(sx + tx * slotHalfTang + cosA * slotHalfNorm), r3(sy + ty * slotHalfTang + sinA * slotHalfNorm)],
+          [r3(sx - tx * slotHalfTang + cosA * slotHalfNorm), r3(sy - ty * slotHalfTang + sinA * slotHalfNorm)],
+        ];
+        paths.push({ layer: 'CUT', points: slotPts, closed: true });
       }
       labels.push(`<text x="${bCx.toFixed(1)}" y="${(bCy + 3).toFixed(1)}" text-anchor="middle" fill="#38bdf8" font-size="5" font-family="monospace" data-layer="SCORE">HOLDER BASE</text>`);
       // 4 side retaining pillars

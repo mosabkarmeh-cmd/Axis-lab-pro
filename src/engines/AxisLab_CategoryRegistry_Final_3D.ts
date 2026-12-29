@@ -1002,6 +1002,9 @@ export const CategoriesConfig: Record<string, CategoryDefinition> = {
           { id: "height", label: "ارتفاع العلبة Z (مم)", type: "range", min: 30, max: 180, step: 5, val: 55 },
           { id: "thickness", label: "سماكة اللوح (مم)", type: "range", min: 1.5, max: 8, step: 0.1, val: 3 },
           { id: "kerf", label: "تعويض شعاع الليزر Kerf (مم)", type: "range", min: 0, max: 0.4, step: 0.01, val: 0.15 },
+          { id: "jointClearance", label: "خلوص أصابع التعشيق (Joint Clearance مم)", type: "range", min: -0.25, max: 0.5, step: 0.01, val: 0 },
+          { id: "kerfCompensationPercent", label: "نسبة تعويض الكيرف (%)", type: "range", min: 0, max: 150, step: 5, val: 100 },
+          { id: "fingerDepthAllowance", label: "تفاوت عمق الألسنة (Tab Depth Allowance مم)", type: "range", min: -0.25, max: 0.35, step: 0.02, val: 0 },
           {
             id: "fingerMode",
             label: "نمط أصابع تعشيق الزوايا (Auto Comb Fingers)",
@@ -1134,6 +1137,8 @@ export const CategoriesConfig: Record<string, CategoryDefinition> = {
           { id: "hingePitch", label: "تباعد شقوق المفصلة الحية (Living-Hinge Kerf Pitch مم)", type: "range", min: 1.8, max: 4.2, step: 0.1, val: 2.5 },
           { id: "thickness", label: "سماكة المادة (مم)", type: "range", min: 1.5, max: 6, step: 0.1, val: 3 },
           { id: "kerf", label: "تعويض شعاع الليزر Kerf (مم)", type: "range", min: 0, max: 0.5, step: 0.01, val: 0.15 },
+          { id: "jointClearance", label: "خلوص أصابع التعشيق (Joint Clearance مم)", type: "range", min: -0.25, max: 0.5, step: 0.01, val: 0 },
+          { id: "kerfCompensationPercent", label: "نسبة تعويض الكيرف (%)", type: "range", min: 0, max: 150, step: 5, val: 100 },
           {
             id: "latchStyle",
             label: "قفل الإغلاق الأمامي (Front Clasp Latch)",
@@ -1168,6 +1173,8 @@ export const CategoriesConfig: Record<string, CategoryDefinition> = {
           { id: "drawerRows", label: "عدد طوابق الأدراج (Rows)", type: "range", min: 2, max: 5, step: 1, val: 2 },
           { id: "thickness", label: "سماكة المادة (مم)", type: "range", min: 2, max: 8, step: 0.5, val: 3 },
           { id: "kerf", label: "تعويض شعاع الليزر Kerf (مم)", type: "range", min: 0, max: 0.5, step: 0.01, val: 0.15 },
+          { id: "jointClearance", label: "خلوص أصابع التعشيق (Joint Clearance مم)", type: "range", min: -0.25, max: 0.5, step: 0.01, val: 0 },
+          { id: "kerfCompensationPercent", label: "نسبة تعويض الكيرف (%)", type: "range", min: 0, max: 150, step: 5, val: 100 },
           { id: "drawerClearance", label: "خلوص انزلاق الدرج (Drawer Slip Clearance مم)", type: "range", min: 0.3, max: 2.0, step: 0.1, val: 0.8 },
           {
             id: "scope",
@@ -1202,6 +1209,8 @@ export const CategoriesConfig: Record<string, CategoryDefinition> = {
           { id: "height", label: "ارتفاع جدران الصندوق (مم)", type: "range", min: 25, max: 200, step: 5, val: 65 },
           { id: "thickness", label: "سماكة المادة (مم)", type: "range", min: 1.5, max: 8, step: 0.1, val: 3 },
           { id: "kerf", label: "تعويض شعاع الليزر Kerf (مم)", type: "range", min: 0, max: 0.5, step: 0.01, val: 0.15 },
+          { id: "jointClearance", label: "خلوص أصابع التعشيق (Joint Clearance مم)", type: "range", min: -0.25, max: 0.5, step: 0.01, val: 0 },
+          { id: "kerfCompensationPercent", label: "نسبة تعويض الكيرف (%)", type: "range", min: 0, max: 150, step: 5, val: 100 },
           { id: "lidOverhang", label: "بروز حافة الغطاء العلوي (Lid Overhang مم)", type: "range", min: 0, max: 12, step: 0.5, val: 4 },
           { id: "lidClearance", label: "خلوص طوق الغطاء الداخلي (Lid Fit Clearance مم)", type: "range", min: 0.15, max: 1.2, step: 0.05, val: 0.35 },
           {
@@ -1229,6 +1238,8 @@ export const CategoriesConfig: Record<string, CategoryDefinition> = {
           { id: "compartments", label: "عدد الأقسام الداخلية (Slanted Dividers)", type: "range", min: 1, max: 5, step: 1, val: 3 },
           { id: "thickness", label: "سماكة المادة (مم)", type: "range", min: 2, max: 8, step: 0.5, val: 3 },
           { id: "kerf", label: "تعويض شعاع الليزر Kerf (مم)", type: "range", min: 0, max: 0.5, step: 0.01, val: 0.15 },
+          { id: "jointClearance", label: "خلوص أصابع التعشيق (Joint Clearance مم)", type: "range", min: -0.25, max: 0.5, step: 0.01, val: 0 },
+          { id: "kerfCompensationPercent", label: "نسبة تعويض الكيرف (%)", type: "range", min: 0, max: 150, step: 5, val: 100 },
           {
             id: "frontScoop",
             label: "شكل الحافة الأمامية (Front Lip Profile)",
@@ -1430,6 +1441,162 @@ export const CategoriesConfig: Record<string, CategoryDefinition> = {
           { id: "topFinialHole", label: "ثقب شريط / مقبض في الغطاء العلوي", type: "select", options: ["نعم", "لا"], val: "نعم" },
           { id: "thickness", label: "سماكة المادة (مم)", type: "range", min: 1.5, max: 6, step: 0.1, val: 3 },
           { id: "kerf", label: "تعويض شعاع الليزر Kerf (مم)", type: "range", min: 0, max: 0.5, step: 0.01, val: 0.15 }
+        ]
+      },
+      SnapFitRelayEnclosure: {
+        name: "علبة ريليه وميكروكنترولر بأذني تثبيت ومنافذ كابلات (Relay & Sensor Enclosure)",
+        engine: "AxisLab_ExtendedBoxes",
+        params: [
+          { id: "width", label: "عرض العلبة X (مم)", type: "range", min: 65, max: 360, step: 5, val: 150 },
+          { id: "depth", label: "عمق العلبة Y (مم)", type: "range", min: 55, max: 300, step: 5, val: 105 },
+          { id: "height", label: "ارتفاع العلبة Z (مم)", type: "range", min: 32, max: 180, step: 2, val: 56 },
+          { id: "thickness", label: "سماكة المادة (مم)", type: "range", min: 1.5, max: 8, step: 0.1, val: 3 },
+          { id: "kerf", label: "تعويض شعاع الليزر Kerf (مم)", type: "range", min: 0, max: 0.6, step: 0.01, val: 0.15 },
+          { id: "jointClearance", label: "خلوص أصابع التعشيق (Joint Clearance مم)", type: "range", min: -0.25, max: 0.5, step: 0.01, val: 0 },
+          { id: "kerfCompensationPercent", label: "نسبة تعويض الكيرف (%)", type: "range", min: 0, max: 150, step: 5, val: 100 },
+          { id: "fingerDepthAllowance", label: "تفاوت عمق الألسنة (Tab Depth Allowance مم)", type: "range", min: -0.25, max: 0.35, step: 0.02, val: 0 },
+          { id: "glandCount", label: "عدد فتحات منافذ الكابلات (Cable Glands)", type: "range", min: 0, max: 6, step: 1, val: 3 },
+          { id: "glandDiameter", label: "قطر فتحة الكابل (مم)", type: "range", min: 6, max: 20, step: 1, val: 12 },
+          { id: "ventSlotsCount", label: "عدد فتحات التهوية العلوية (Louvers)", type: "range", min: 0, max: 12, step: 1, val: 5 },
+          { id: "pcbHoleSpacingX", label: "تباعد ثقوب تثبيت البورد X (مم)", type: "range", min: 20, max: 280, step: 2, val: 98 },
+          { id: "pcbHoleSpacingY", label: "تباعد ثقوب تثبيت البورد Y (مم)", type: "range", min: 20, max: 220, step: 2, val: 66 },
+          {
+            id: "mountingFlanges",
+            label: "أذنا تثبيت على الجدار أو DIN",
+            type: "select",
+            options: [
+              "مفعّل — أذنا تثبيت بشقوق M4 (Enabled)",
+              "بدون أذني تثبيت (None)"
+            ],
+            val: "مفعّل — أذنا تثبيت بشقوق M4 (Enabled)"
+          },
+          {
+            id: "fingerMode",
+            label: "نمط أصابع تعشيق الزوايا (Comb Fingers)",
+            type: "select",
+            options: [
+              "تلقائي ذكي (Auto Comb Fingers)",
+              "أصابع دقيقة متقاربة (Fine Comb)",
+              "أصابع عريضة سريعة (Wide Comb)"
+            ],
+            val: "تلقائي ذكي (Auto Comb Fingers)"
+          }
+        ]
+      },
+      TwoPartJewelryVaultBox: {
+        name: "صندوق مجوهرات بطابقين وصينية داخلية قابلة للرفع (Dual-Tier Jewelry Vault)",
+        engine: "AxisLab_ExtendedBoxes",
+        params: [
+          { id: "width", label: "عرض الصندوق X (مم)", type: "range", min: 90, max: 380, step: 5, val: 190 },
+          { id: "depth", label: "عمق الصندوق Y (مم)", type: "range", min: 70, max: 280, step: 5, val: 135 },
+          { id: "height", label: "ارتفاع الصندوق Z (مم)", type: "range", min: 48, max: 200, step: 2, val: 88 },
+          { id: "thickness", label: "سماكة المادة (مم)", type: "range", min: 1.5, max: 8, step: 0.1, val: 3 },
+          { id: "kerf", label: "تعويض شعاع الليزر Kerf (مم)", type: "range", min: 0, max: 0.6, step: 0.01, val: 0.15 },
+          { id: "jointClearance", label: "خلوص أصابع التعشيق (Joint Clearance مم)", type: "range", min: -0.25, max: 0.5, step: 0.01, val: 0 },
+          { id: "kerfCompensationPercent", label: "نسبة تعويض الكيرف (%)", type: "range", min: 0, max: 150, step: 5, val: 100 },
+          { id: "fingerDepthAllowance", label: "تفاوت عمق الألسنة (Tab Depth Allowance مم)", type: "range", min: -0.25, max: 0.35, step: 0.02, val: 0 },
+          { id: "trayClearance", label: "خلوص رفع الصينية الداخلية (مم)", type: "range", min: 0.2, max: 2.5, step: 0.1, val: 0.8 },
+          { id: "trayHeightRatio", label: "نسبة ارتفاع الصينية الداخلية", type: "range", min: 0.28, max: 0.55, step: 0.02, val: 0.38 },
+          { id: "trayCols", label: "أعمدة تقسيم الصينية (Columns)", type: "range", min: 1, max: 5, step: 1, val: 3 },
+          { id: "trayRows", label: "صفوف تقسيم الصينية (Rows)", type: "range", min: 1, max: 4, step: 1, val: 2 },
+          {
+            id: "lidWindowStyle",
+            label: "نافذة عرض الغطاء العلوي",
+            type: "select",
+            options: [
+              "مستطيلة (Rounded Rect)",
+              "بيضاوية (Oval Window)",
+              "بدون نافذة (Solid Lid)"
+            ],
+            val: "مستطيلة (Rounded Rect)"
+          },
+          {
+            id: "fingerMode",
+            label: "نمط أصابع تعشيق الزوايا (Comb Fingers)",
+            type: "select",
+            options: [
+              "تلقائي ذكي (Auto Comb Fingers)",
+              "أصابع دقيقة متقاربة (Fine Comb)",
+              "أصابع عريضة سريعة (Wide Comb)"
+            ],
+            val: "تلقائي ذكي (Auto Comb Fingers)"
+          }
+        ]
+      },
+      AngledInstrumentConsole: {
+        name: "كونسول أجهزة مائل الواجهة مع فتحات شاشة ومقابض (Sloped Instrument Console)",
+        engine: "AxisLab_ExtendedBoxes",
+        params: [
+          { id: "width", label: "عرض الكونسول X (مم)", type: "range", min: 85, max: 400, step: 5, val: 185 },
+          { id: "depth", label: "عمق الكونسول Y (مم)", type: "range", min: 75, max: 280, step: 5, val: 135 },
+          { id: "backHeight", label: "ارتفاع الظهر الخلفي (مم)", type: "range", min: 55, max: 200, step: 5, val: 95 },
+          { id: "frontHeight", label: "ارتفاع الواجهة الأمامية (مم)", type: "range", min: 24, max: 110, step: 2, val: 44 },
+          { id: "thickness", label: "سماكة المادة (مم)", type: "range", min: 1.5, max: 8, step: 0.1, val: 3 },
+          { id: "kerf", label: "تعويض شعاع الليزر Kerf (مم)", type: "range", min: 0, max: 0.6, step: 0.01, val: 0.15 },
+          { id: "jointClearance", label: "خلوص أصابع التعشيق (Joint Clearance مم)", type: "range", min: -0.25, max: 0.5, step: 0.01, val: 0 },
+          { id: "kerfCompensationPercent", label: "نسبة تعويض الكيرف (%)", type: "range", min: 0, max: 150, step: 5, val: 100 },
+          { id: "fingerDepthAllowance", label: "تفاوت عمق الألسنة (Tab Depth Allowance مم)", type: "range", min: -0.25, max: 0.35, step: 0.02, val: 0 },
+          { id: "dialCount", label: "عدد ثقوب المقابض الدوارة (Ø7.2mm)", type: "range", min: 0, max: 8, step: 1, val: 3 },
+          { id: "switchCount", label: "عدد ثقوب المفاتيح (Ø6.4mm)", type: "range", min: 0, max: 8, step: 1, val: 3 },
+          {
+            id: "displayCutout",
+            label: "فتحة الشاشة العلوية",
+            type: "select",
+            options: [
+              "مفعّل — نافذة شاشة LCD/OLED (Enabled)",
+              "بدون شاشة (None)"
+            ],
+            val: "مفعّل — نافذة شاشة LCD/OLED (Enabled)"
+          },
+          {
+            id: "fingerMode",
+            label: "نمط أصابع تعشيق الزوايا (Comb Fingers)",
+            type: "select",
+            options: [
+              "تلقائي ذكي (Auto Comb Fingers)",
+              "أصابع دقيقة متقاربة (Fine Comb)",
+              "أصابع عريضة سريعة (Wide Comb)"
+            ],
+            val: "تلقائي ذكي (Auto Comb Fingers)"
+          }
+        ]
+      },
+      CableOrganizerDockBox: {
+        name: "صندوق تنظيم الشواحن والكابلات مع غطاء مثقّب وحامل هاتف (Cable Dock Box)",
+        engine: "AxisLab_ExtendedBoxes",
+        params: [
+          { id: "width", label: "عرض الصندوق X (مم)", type: "range", min: 120, max: 450, step: 5, val: 260 },
+          { id: "depth", label: "عمق الصندوق Y (مم)", type: "range", min: 75, max: 240, step: 5, val: 125 },
+          { id: "height", label: "ارتفاع الصندوق Z (مم)", type: "range", min: 60, max: 180, step: 5, val: 105 },
+          { id: "thickness", label: "سماكة المادة (مم)", type: "range", min: 1.5, max: 8, step: 0.1, val: 3 },
+          { id: "kerf", label: "تعويض شعاع الليزر Kerf (مم)", type: "range", min: 0, max: 0.6, step: 0.01, val: 0.15 },
+          { id: "jointClearance", label: "خلوص أصابع التعشيق (Joint Clearance مم)", type: "range", min: -0.25, max: 0.5, step: 0.01, val: 0 },
+          { id: "kerfCompensationPercent", label: "نسبة تعويض الكيرف (%)", type: "range", min: 0, max: 150, step: 5, val: 100 },
+          { id: "fingerDepthAllowance", label: "تفاوت عمق الألسنة (Tab Depth Allowance مم)", type: "range", min: -0.25, max: 0.35, step: 0.02, val: 0 },
+          { id: "cableSlotCount", label: "عدد شقوق خروج الكابلات بالغطاء", type: "range", min: 2, max: 8, step: 1, val: 4 },
+          { id: "cableSlotWidth", label: "عرض شق الكابل (مم)", type: "range", min: 6, max: 20, step: 1, val: 11 },
+          { id: "lidClearance", label: "خلوص الغطاء الداخلي (مم)", type: "range", min: 0.15, max: 2.0, step: 0.05, val: 0.45 },
+          {
+            id: "phoneStand",
+            label: "شريط مسند الهاتف المدمج بالغطاء",
+            type: "select",
+            options: [
+              "مفعّل — مسند هاتف متعشق بالغطاء (Enabled)",
+              "بدون مسند (None)"
+            ],
+            val: "مفعّل — مسند هاتف متعشق بالغطاء (Enabled)"
+          },
+          {
+            id: "fingerMode",
+            label: "نمط أصابع تعشيق الزوايا (Comb Fingers)",
+            type: "select",
+            options: [
+              "تلقائي ذكي (Auto Comb Fingers)",
+              "أصابع دقيقة متقاربة (Fine Comb)",
+              "أصابع عريضة سريعة (Wide Comb)"
+            ],
+            val: "تلقائي ذكي (Auto Comb Fingers)"
+          }
         ]
       },
       HexagonalJewelryBox: {

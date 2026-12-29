@@ -113,6 +113,8 @@ export interface NestingConfig {
   partSpacing: number;
   sheetMargin: number;
   allowRotation90: boolean;
+  /** Optional 45° diagonal rotation increments for concave toppers and angled parts */
+  allowRotation45?: boolean;
   fastNesting?: boolean;
   /** Instant O(N log N) bounding-box shelf heuristic for large batches; bypasses genetic rotation iterations & NFP workers */
   fastPackHeuristic?: boolean;
@@ -831,7 +833,7 @@ export function decomposeItemIntoIndividualParts<T extends NestableItem>(
   if (isSingleUnitTopperItem(item)) {
     return [item];
   }
-  if (/_part_\d+$/i.test(String(item.id || ''))) {
+  if (/_part_\d+(?:_\d+)?$/i.test(String(item.id || ''))) {
     return [item];
   }
 

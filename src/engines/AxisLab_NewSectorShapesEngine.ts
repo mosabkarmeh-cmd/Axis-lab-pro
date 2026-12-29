@@ -344,12 +344,15 @@ export class NewSectorShapesEngine {
     dxf.push({ layer: 'SCORE', points: innerFrame, closed: true });
 
     const maxR = size / 2 - frameW - 6;
+    let prevRIn = maxR;
     for (let k = 0; k < rings; k++) {
-      const rOut = maxR * (1 - k * 0.22);
-      const rIn = rOut * (0.48 + (k % 2) * 0.08);
+      const rOut = k === 0 ? maxR : prevRIn * 0.82;
+      const rIn = rOut * (0.48 + (k % 2) * 0.06);
+      if (rOut < 8) break;
+      prevRIn = rIn;
       const rot = (k * Math.PI) / points;
       const star = starPolyPts(cx, cy, rOut, rIn, points, rot);
-      const layer: LayerType = k === rings - 1 ? 'CUT' : 'CUT';
+      const layer: LayerType = 'CUT';
       svg += svgPoly(star, layer);
       dxf.push({ layer, points: star, closed: true });
     }
@@ -588,68 +591,94 @@ export class NewSectorShapesEngine {
     const text = String(params.text || 'ألف مبروك').trim();
     const width = Math.max(90, Number(params.width) || 150);
     const stickL = Math.max(30, Number(params.stickLength) || 70);
-    const stickW = Math.max(4, Number(params.stickWidth) || 7);
-    const fontSize = Math.max(12, Math.min(34, Number(params.fontSize) || 18));
+    const stickW = Math.max(4, Math.min(width * 0.14, Number(params.stickWidth) || 7));
+    const requestedFontSize = Math.max(10, Math.min(34, Number(params.fontSize) || 18));
     const cx = width / 2;
     const hBody = width * 0.82;
     const dxf: DxfEntry[] = [];
     let svg = '';
 
-    // Smooth heart contour + stake
-    const heartPts: Pt[] = [];
     const sc = width / 34;
     const hy = hBody * 0.48;
-    const n = 56;
-    for (let i = 0; i < n; i++) {
-      const t = (i / n) * Math.PI * 2;
-      const x = 16 * Math.pow(Math.sin(t), 3) * sc + cx;
-      const y = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) * sc + hy;
-      heartPts.push([x, y]);
+    const heartAt = (t: number, s = 1): Pt => [
+      16 * Math.pow(Math.sin(t), 3) * sc * s + cx,
+      -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) * sc * s + hy,
+    ];
+
+    // Closed-form stake intersection on lower heart flanks (zero overlap / single welded CUT contour)
+    const sinDelta = Math.max(0.05, Math.min(0.45, Math.cbrt((stickW * 0.5) / (16 * sc))));
+    const delta = Math.asin(sinDelta);
+    const halfN = Math.max(96, Math.min(180, Math.round(width * 0.72)));
+    const heartPts: Pt[] = [];
+    // Left half: lower-left stake shoulder -> left lobe -> exact top cleft (t = 2π)
+    for (let i = 0; i <= halfN; i++) {
+      const t = Math.PI + delta + (Math.PI - delta) * (i / halfN);
+      heartPts.push(heartAt(t, 1));
     }
+    // Right half: exact top cleft (t = 2π) -> right lobe -> lower-right stake shoulder
+    for (let i = 1; i <= halfN; i++) {
+      const t = Math.PI * 2 + (Math.PI - delta) * (i / halfN);
+      heartPts.push(heartAt(t, 1));
+    }
+    const [joinRightX] = heartPts[heartPts.length - 1];
+    const [joinLeftX] = heartPts[0];
+    const tipY = heartAt(Math.PI, 1)[1];
+    const stakeBotY = tipY + stickL;
+    const spikeDrop = Math.min(10, stickL * 0.22);
+    heartPts.push([joinRightX, stakeBotY - spikeDrop]);
+    heartPts.push([cx, stakeBotY]);
+    heartPts.push([joinLeftX, stakeBotY - spikeDrop]);
+
     svg += svgPoly(heartPts, 'CUT');
     dxf.push({ layer: 'CUT', points: heartPts, closed: true });
 
-    // Integrated inner heart frame
+    // Smooth symmetric inner heart frame (SCORE) with safe clearance from outer curve & stake join
+    const innerScale = 0.8;
     const innerHeart: Pt[] = [];
-    for (let i = 0; i < n; i++) {
-      const t = (i / n) * Math.PI * 2;
-      innerHeart.push([
-        16 * Math.pow(Math.sin(t), 3) * sc * 0.78 + cx,
-        -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) * sc * 0.78 + hy,
-      ]);
+    const innerSteps = halfN * 2;
+    for (let i = 0; i < innerSteps; i++) {
+      const t = (i / innerSteps) * Math.PI * 2;
+      innerHeart.push(heartAt(t, innerScale));
     }
     svg += svgPoly(innerHeart, 'SCORE');
     dxf.push({ layer: 'SCORE', points: innerHeart, closed: true });
 
-    // Three floating balloon accents engraved/cut on top flanks
+    // Three floating balloon accents in upper lobes with smooth circles & shared knot strictly above text
     const balloons: Array<[number, number, number]> = [
-      [cx - width * 0.24, hy - hBody * 0.16, width * 0.085],
-      [cx + width * 0.24, hy - hBody * 0.16, width * 0.085],
-      [cx, hy - hBody * 0.06, width * 0.07],
+      [cx - width * 0.195, hy - width * 0.125, width * 0.068],
+      [cx + width * 0.195, hy - width * 0.125, width * 0.068],
+      [cx, hy - width * 0.03, width * 0.056],
     ];
+    const knotY = hy + width * 0.07;
     for (const [bx, by, br] of balloons) {
       svg += svgCircle(bx, by, br, 'ENGRAVE');
-      dxf.push({ layer: 'ENGRAVE', points: circlePts(bx, by, br, 20), closed: true });
-      svg += svgPoly([[bx, by + br], [cx, by + br + width * 0.12]], 'SCORE', false);
-      dxf.push({ layer: 'SCORE', points: [[bx, by + br], [cx, by + br + width * 0.12]], closed: false });
+      dxf.push({ layer: 'ENGRAVE', points: circlePts(bx, by, br, 48), closed: true });
+      svg += svgPoly([[bx, by + br], [cx, knotY]], 'SCORE', false);
+      dxf.push({ layer: 'SCORE', points: [[bx, by + br], [cx, knotY]], closed: false });
     }
 
-    // Separate sturdy stake piece aligned beneath for clean cut/assembly
-    const stakePts: Pt[] = [
-      [cx - stickW / 2, hBody + 6],
-      [cx + stickW / 2, hBody + 6],
-      [cx + stickW / 2, hBody + stickL - 4],
-      [cx, hBody + stickL + 6],
-      [cx - stickW / 2, hBody + stickL - 4],
-    ];
-    svg += svgPoly(stakePts, 'CUT');
-    dxf.push({ layer: 'CUT', points: stakePts, closed: true });
-
+    // Auto-fitted Arabic/Latin engraving placed cleanly below the shared knot inside the inner heart
     if (text) {
-      svg += svgText(cx, hy + hBody * 0.14, text, fontSize, 'ENGRAVE', 'middle', params.__fontSpec);
+      const textY = hy + width * 0.155;
+      let innerHalfW = width * 0.18;
+      for (let i = 0; i <= 360; i++) {
+        const t = (i / 360) * Math.PI;
+        const [ix, iy] = heartAt(t, innerScale);
+        if (Math.abs(iy - textY) < Math.max(0.5, width * 0.004)) {
+          innerHalfW = Math.max(innerHalfW, ix - cx);
+        }
+      }
+      const maxTextW = Math.max(20, innerHalfW * 2 * 0.84);
+      const maxTextH = Math.max(8, (textY - knotY) * 1.15);
+      const estCharUnits = Math.max(2.6, text.replace(/\s+/g, '').length * 0.56 + (text.split(/\s+/).length - 1) * 0.25);
+      const fittedFontSize = Math.max(
+        8,
+        Math.min(requestedFontSize, maxTextH, maxTextW / estCharUnits)
+      );
+      svg += svgText(cx, textY, text, fittedFontSize, 'ENGRAVE', 'middle', params.__fontSpec);
     }
 
-    return buildOutput(svg, dxf, width, hBody + stickL + 8, 2, 5, -5, -5);
+    return buildOutput(svg, dxf, width, stakeBotY, 1, 5, -5, -5);
   }
 
   static generateGraduationCapTopper(params: Record<string, any>): SectorEngineOutput {

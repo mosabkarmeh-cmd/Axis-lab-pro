@@ -28,6 +28,8 @@ export interface AutoNestProgressBarProps {
   nfpDebugItems?: NfpVisualDebugItem[];
   strategyRecommendation?: StrategyRecommendationResult | null;
   liveConvergenceLog?: EvolutionaryGenerationConvergenceStat[];
+  activeWorkers?: number;
+  totalCpuCores?: number;
   compactFirstWeight?: number;
   onChangeCompactFirstWeight?: (weight: number) => void;
   onExportMemoryJson?: () => void;
@@ -97,41 +99,90 @@ function useAnimatedNumber(target: number, durationMs = 520, decimals = 1): numb
 function formatDurationCompact(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return '0.0s';
   if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms >= 60000) {
+    const mins = Math.floor(ms / 60000);
+    const secs = Math.floor((ms % 60000) / 1000);
+    return `${mins}m ${String(secs).padStart(2, '0')}s`;
+  }
   return `${(ms / 1000).toFixed(1)}s`;
 }
+
+function getStageIndex(progress: number): number {
+  if (progress >= 88) return 3;
+  if (progress >= 55) return 2;
+  if (progress >= 18) return 1;
+  return 0;
+}
+
+const STAGE_STEPS = ['تحضير', 'مسح خشن', 'تحسين NFP', 'تدقيق'];
 
 const LiveSparkline: React.FC<{
   stats: EvolutionaryGenerationConvergenceStat[];
   color?: string;
 }> = ({ stats, color = '#D98A54' }) => {
   if (stats.length < 2) return null;
-  const w = 68;
-  const h = 18;
+  const w = 78;
+  const h = 20;
   const pad = 2;
-  const values = stats.map((s) => s.maxFitnessScore);
-  const minV = Math.min(...values);
-  const maxV = Math.max(...values);
+  const maxVals = stats.map((s) => s.maxFitnessScore);
+  const avgVals = stats.map((s) => s.averageFitnessScore);
+  const allVals = [...maxVals, ...avgVals];
+  const minV = Math.min(...allVals);
+  const maxV = Math.max(...allVals);
   const span = Math.max(0.001, maxV - minV);
-  const pts = values.map((v, i) => {
-    const x = pad + (i / (values.length - 1)) * (w - pad * 2);
+  const toPt = (v: number, i: number) => {
+    const x = pad + (i / (stats.length - 1)) * (w - pad * 2);
     const y = h - pad - ((v - minV) / span) * (h - pad * 2);
     return `${x.toFixed(1)},${y.toFixed(1)}`;
-  });
-  const areaPts = `${pad},${h - pad} ${pts.join(' ')} ${w - pad},${h - pad}`;
-  const last = pts[pts.length - 1].split(',');
+  };
+  const maxPts = maxVals.map(toPt);
+  const avgPts = avgVals.map(toPt);
+  const areaPts = `${pad},${h - pad} ${maxPts.join(' ')} ${w - pad},${h - pad}`;
+  const last = maxPts[maxPts.length - 1].split(',');
+  const gradId = `autonest-spark-${color.replace('#', '')}`;
 
   return (
-    <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="overflow-visible shrink-0">
-      <polygon points={areaPts} fill={`${color}22`} />
+    <svg
+      width={w}
+      height={h}
+      viewBox={`0 0 ${w} ${h}`}
+      className="overflow-visible shrink-0"
+      aria-label="منحنى تقارب الأجيال"
+    >
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={color} stopOpacity="0.28" />
+          <stop offset="100%" stopColor={color} stopOpacity="0.02" />
+        </linearGradient>
+      </defs>
+      <line
+        x1={pad}
+        y1={h - pad}
+        x2={w - pad}
+        y2={h - pad}
+        stroke="#243044"
+        strokeWidth="0.75"
+      />
+      <polygon points={areaPts} fill={`url(#${gradId})`} />
       <polyline
-        points={pts.join(' ')}
+        points={avgPts.join(' ')}
+        fill="none"
+        stroke="#38BDF8"
+        strokeWidth="1"
+        strokeDasharray="2 2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        opacity="0.75"
+      />
+      <polyline
+        points={maxPts.join(' ')}
         fill="none"
         stroke={color}
-        strokeWidth="1.5"
+        strokeWidth="1.6"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <circle cx={last[0]} cy={last[1]} r="2.2" fill={color} />
+      <circle cx={last[0]} cy={last[1]} r="2.3" fill={color} />
     </svg>
   );
 };
@@ -151,6 +202,8 @@ export const AutoNestProgressBar: React.FC<AutoNestProgressBarProps> = React.mem
   onToggleNfpPaths,
   nfpDebugItems = [],
   liveConvergenceLog = [],
+  activeWorkers = 0,
+  totalCpuCores,
   compactFirstWeight = 2.4,
   onChangeCompactFirstWeight,
   onExportMemoryJson,
@@ -182,28 +235,64 @@ export const AutoNestProgressBar: React.FC<AutoNestProgressBarProps> = React.mem
   const startTimeRef = useRef<number | null>(null);
   const completeTimerRef = useRef<number | null>(null);
 
+  const [isClosing, setIsClosing] = useState<boolean>(false);
+  const [effDeltaFromPrev, setEffDeltaFromPrev] = useState<number | null>(null);
+  const prevCompactEffRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const elapsedRafRef = useRef<number | null>(null);
+  const lastElapsedTickRef = useRef<number>(0);
+
+  const handleDismiss = () => {
+    if (closeTimerRef.current !== null) return;
+    setIsClosing(true);
+    closeTimerRef.current = window.setTimeout(() => {
+      setIsDismissed(true);
+      setIsClosing(false);
+      closeTimerRef.current = null;
+    }, 190);
+  };
+
   useEffect(() => {
     if (visible) {
       if (!wasVisibleRef.current) {
-        startTimeRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const now0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        startTimeRef.current = now0;
+        lastElapsedTickRef.current = now0;
         setElapsedMs(0);
         setJustCompleted(false);
+        setEffDeltaFromPrev(null);
+        if (metrics?.compactEfficiencyPercent) {
+          prevCompactEffRef.current = Number(metrics.compactEfficiencyPercent.toFixed(1));
+        }
         if (completeTimerRef.current !== null) {
           window.clearTimeout(completeTimerRef.current);
           completeTimerRef.current = null;
         }
       }
-      const interval = window.setInterval(() => {
-        if (startTimeRef.current !== null) {
-          const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const step = (now: number) => {
+        if (startTimeRef.current !== null && now - lastElapsedTickRef.current >= 90) {
+          lastElapsedTickRef.current = now;
           setElapsedMs(now - startTimeRef.current);
         }
-      }, 80);
+        elapsedRafRef.current = requestAnimationFrame(step);
+      };
+      elapsedRafRef.current = requestAnimationFrame(step);
       wasVisibleRef.current = true;
-      return () => window.clearInterval(interval);
+      return () => {
+        if (elapsedRafRef.current !== null) {
+          cancelAnimationFrame(elapsedRafRef.current);
+          elapsedRafRef.current = null;
+        }
+      };
     }
 
     if (wasVisibleRef.current && metrics) {
+      const nextEff = Number((metrics.compactEfficiencyPercent ?? 0).toFixed(1));
+      if (prevCompactEffRef.current !== null) {
+        const diff = Math.round((nextEff - prevCompactEffRef.current) * 10) / 10;
+        setEffDeltaFromPrev(Math.abs(diff) >= 0.1 ? diff : null);
+      }
+      prevCompactEffRef.current = nextEff;
       setJustCompleted(true);
       setCompletionRunKey((k) => k + 1);
       if (startTimeRef.current !== null) {
@@ -222,11 +311,18 @@ export const AutoNestProgressBar: React.FC<AutoNestProgressBarProps> = React.mem
   useEffect(() => {
     return () => {
       if (completeTimerRef.current !== null) window.clearTimeout(completeTimerRef.current);
+      if (elapsedRafRef.current !== null) cancelAnimationFrame(elapsedRafRef.current);
+      if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
     };
   }, []);
 
   useEffect(() => {
     if (visible || metrics || showNfpPaths || manualComparison?.hasChanges) {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      setIsClosing(false);
       setIsDismissed(false);
     }
   }, [visible, metrics, showNfpPaths, manualComparison?.hasChanges]);
@@ -241,16 +337,58 @@ export const AutoNestProgressBar: React.FC<AutoNestProgressBarProps> = React.mem
   const utilPct = Number((metrics?.utilizationPercent ?? 0).toFixed(1));
   const scrapPct = Number((metrics?.scrapPercent ?? 0).toFixed(1));
   const usableOffcutCm2Raw = Math.round((metrics?.reusableOffcutAreaMm2 ?? 0) / 100);
+  const partsAreaCm2Raw = Math.round((metrics?.partsAreaMm2 ?? 0) / 100);
+  const contactPerimeterRaw = Math.round(metrics?.totalContactPerimeterMm ?? 0);
+
+  const rawLiveConvergence =
+    liveConvergenceLog.length > 0
+      ? liveConvergenceLog
+      : metrics?.generationConvergenceLog || [];
+  const latestConvRaw =
+    rawLiveConvergence.length > 0
+      ? rawLiveConvergence[rawLiveConvergence.length - 1]
+      : null;
+  const firstConvRaw = rawLiveConvergence.length > 0 ? rawLiveConvergence[0] : null;
+  const latestFitnessRaw = latestConvRaw?.maxFitnessScore ?? 0;
+  const fitnessDelta =
+    latestConvRaw && firstConvRaw && rawLiveConvergence.length >= 2
+      ? latestConvRaw.maxFitnessScore - firstConvRaw.maxFitnessScore
+      : 0;
 
   const animatedProgress = useAnimatedNumber(
     visible ? Math.max(0, Math.min(100, progress)) : 100,
-    240,
+    260,
     0
   );
   const animatedCompactEff = useAnimatedNumber(compactEff, 650, 1);
   const animatedUtilPct = useAnimatedNumber(utilPct, 620, 1);
   const animatedScrapPct = useAnimatedNumber(scrapPct, 620, 1);
   const animatedOffcutCm2 = useAnimatedNumber(usableOffcutCm2Raw, 680, 0);
+  const animatedPartsAreaCm2 = useAnimatedNumber(partsAreaCm2Raw, 600, 0);
+  const animatedContactMm = useAnimatedNumber(contactPerimeterRaw, 600, 0);
+  const animatedLatestFitness = useAnimatedNumber(latestFitnessRaw, 380, 1);
+  const detectedCores = useMemo(() => {
+    if (typeof totalCpuCores === 'number' && totalCpuCores > 0) return Math.round(totalCpuCores);
+    if (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) {
+      return Math.max(1, navigator.hardwareConcurrency);
+    }
+    return 4;
+  }, [totalCpuCores]);
+
+  const effectiveActiveWorkers = visible
+    ? activeWorkers > 0
+      ? Math.min(detectedCores, Math.max(0, Math.round(activeWorkers)))
+      : metrics?.batchPoolTelemetry?.poolSize
+      ? Math.min(detectedCores, metrics.batchPoolTelemetry.poolSize)
+      : 1
+    : 0;
+  const rawCpuLoadPct = detectedCores > 0 ? Math.min(100, Math.round((effectiveActiveWorkers / detectedCores) * 100)) : 0;
+  const animatedCpuLoadPct = useAnimatedNumber(rawCpuLoadPct, 360, 0);
+  const animatedPoolThroughput = useAnimatedNumber(
+    metrics?.batchPoolTelemetry?.throughputPerSec ?? 0,
+    520,
+    0
+  );
 
   const strategyDropdownOptions = useMemo(() => {
     const scoreMap = new Map<NestingStrategyId, number>();
@@ -298,13 +436,17 @@ export const AutoNestProgressBar: React.FC<AutoNestProgressBarProps> = React.mem
   const unplacedCount = Math.max(0, totalCount - placedCount);
   const overflowCount = Math.max(unplacedCount, outOfBoundsCount);
   const hasMultiSheetActive = multiSheetTotalSheets > 1 && multiSheetSummaries.length > 1;
-  const activeConvergenceStats =
-    liveConvergenceLog.length > 0
-      ? liveConvergenceLog
-      : metrics?.generationConvergenceLog || [];
-  const latestGenStat =
-    activeConvergenceStats.length > 0
-      ? activeConvergenceStats[activeConvergenceStats.length - 1]
+  const activeConvergenceStats = rawLiveConvergence;
+  const latestGenStat = latestConvRaw;
+  const activeStageIndex = getStageIndex(clampedProgress);
+  const progressRatio = Math.max(0, Math.min(1, clampedProgress / 100));
+  const etaMs =
+    visible && clampedProgress >= 6 && clampedProgress < 99 && elapsedMs >= 250
+      ? (elapsedMs * (100 - clampedProgress)) / clampedProgress
+      : null;
+  const livePartsPerSec =
+    visible && elapsedMs >= 250 && clampedProgress >= 4 && itemsCount > 0
+      ? Math.round(((itemsCount * (clampedProgress / 100)) / (elapsedMs / 1000)) * 10) / 10
       : null;
 
   const activeStrategyValue: NestingStrategyId =
@@ -322,7 +464,7 @@ export const AutoNestProgressBar: React.FC<AutoNestProgressBarProps> = React.mem
     <div
       role="status"
       aria-live="polite"
-      className="autonest-enter relative bg-[#111824] border-b border-[#243044] flex flex-col shrink-0 z-40 select-none overflow-hidden"
+      className={`${isClosing ? 'autonest-exit' : 'autonest-enter'} relative bg-[#111824] border-b border-[#243044] flex flex-col shrink-0 z-40 select-none overflow-hidden`}
     >
       {/* Subtle completion glow wash */}
       {justCompleted && (
@@ -369,7 +511,7 @@ export const AutoNestProgressBar: React.FC<AutoNestProgressBarProps> = React.mem
             {visible ? (
               <span
                 key={stageLabel || 'running'}
-                className="autonest-badge-pop text-[11px] text-[#F1F5F9] truncate max-w-[260px]"
+                className="autonest-stage-swap text-[11px] text-[#F1F5F9] truncate max-w-[260px]"
               >
                 {stageLabel || 'جاري حساب التعشيش الآلي...'}
               </span>
@@ -381,9 +523,17 @@ export const AutoNestProgressBar: React.FC<AutoNestProgressBarProps> = React.mem
                 {justCompleted && (
                   <span
                     key={`done-badge-${completionRunKey}`}
-                    className="autonest-badge-pop px-1.5 py-0.5 rounded bg-emerald-500/18 border border-emerald-400/50 text-emerald-300 text-[9.5px] font-bold"
+                    className="autonest-badge-pop inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/18 border border-emerald-400/50 text-emerald-300 text-[9.5px] font-bold tabular-nums"
                   >
-                    اكتمل {formatDurationCompact(computedTimeMs)}
+                    <span>اكتمل {formatDurationCompact(computedTimeMs)}</span>
+                    {effDeltaFromPrev !== null && (
+                      <span
+                        className={effDeltaFromPrev > 0 ? 'text-emerald-200' : 'text-amber-300'}
+                      >
+                        ({effDeltaFromPrev > 0 ? '+' : ''}
+                        {effDeltaFromPrev.toFixed(1)}%)
+                      </span>
+                    )}
                   </span>
                 )}
               </div>
@@ -404,11 +554,14 @@ export const AutoNestProgressBar: React.FC<AutoNestProgressBarProps> = React.mem
                 >
                   {animatedCompactEff.toFixed(1)}%
                 </span>
-                <span className="w-10 h-1 rounded-full bg-[#0A0F17] border border-[#243044] overflow-hidden hidden sm:inline-block align-middle">
+                <span
+                  dir="ltr"
+                  className="w-10 h-1 rounded-full bg-[#0A0F17] border border-[#243044] overflow-hidden hidden sm:inline-block align-middle"
+                >
                   <span
-                    className="block h-full rounded-full transition-all duration-500 ease-out"
+                    className="autonest-bar-fill block w-full h-full rounded-full"
                     style={{
-                      width: `${Math.min(100, Math.max(0, compactEff))}%`,
+                      transform: `scaleX(${Math.min(1, Math.max(0, compactEff / 100))})`,
                       backgroundColor: justCompleted ? '#34D399' : '#D98A54',
                     }}
                   />
@@ -445,15 +598,64 @@ export const AutoNestProgressBar: React.FC<AutoNestProgressBarProps> = React.mem
             </>
           )}
 
-          {/* Live Running Percent & Elapsed Chip */}
+          {/* Live Running Telemetry Badge: Progress %, CPU Worker Usage & Estimated Completion Time */}
           {visible && (
-            <div className="flex items-center gap-1.5 shrink-0">
-              <span className="px-1.5 py-0.5 rounded bg-[#0A0F17] border border-[#243044] text-[#D98A54] font-mono text-[10px] font-extrabold tabular-nums">
+            <div
+              className="inline-flex items-center gap-2 shrink-0 px-2 py-0.5 rounded-md bg-[#0A0F17] border border-[#243044] text-[10.5px] font-mono tabular-nums"
+              aria-label="إحصاءات التعشيش المباشرة"
+            >
+              <span className="text-[#D98A54] font-extrabold" aria-label="نسبة التقدم">
                 {Math.round(animatedProgress)}%
               </span>
-              <span className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#0A0F17] border border-[#243044] text-[#8B9BB2] font-mono text-[10px] tabular-nums">
-                <i className="fa-regular fa-clock text-[9px] text-[#D98A54]" />
-                {formatDurationCompact(elapsedMs)}
+
+              <span aria-hidden="true" className="w-px h-3 bg-[#243044]" />
+
+              <span
+                className="inline-flex items-center gap-1.5 text-[#F1F5F9]"
+                title={`استخدام أنوية المعالج: ${effectiveActiveWorkers} من أصل ${detectedCores} أنوية`}
+              >
+                <i className="fa-solid fa-microchip text-[9px] text-sky-400" aria-hidden="true" />
+                <span>
+                  {effectiveActiveWorkers}/{detectedCores}
+                </span>
+                <span className="hidden sm:inline text-[#8B9BB2] text-[9.5px]">
+                  ({Math.round(animatedCpuLoadPct)}%)
+                </span>
+                <span
+                  dir="ltr"
+                  className="hidden md:inline-block w-7 h-1 rounded-full bg-[#162030] overflow-hidden align-middle"
+                >
+                  <span
+                    className="autonest-bar-fill block w-full h-full rounded-full"
+                    style={{
+                      transform: `scaleX(${Math.min(1, Math.max(0.05, rawCpuLoadPct / 100))})`,
+                      backgroundColor:
+                        rawCpuLoadPct >= 80
+                          ? '#34D399'
+                          : rawCpuLoadPct >= 45
+                          ? '#38BDF8'
+                          : '#D98A54',
+                    }}
+                  />
+                </span>
+              </span>
+
+              <span aria-hidden="true" className="hidden sm:inline-block w-px h-3 bg-[#243044]" />
+
+              <span
+                className="hidden sm:inline-flex items-center gap-1 text-[#8B9BB2]"
+                title="الوقت المنقضي والزمن التقديري للإنجاز"
+              >
+                <i className="fa-regular fa-clock text-[9px] text-[#D98A54]" aria-hidden="true" />
+                <span className="text-[#F1F5F9]">{formatDurationCompact(elapsedMs)}</span>
+                <span aria-hidden="true" className="text-[#64748B]">/</span>
+                <span className={etaMs !== null ? 'text-emerald-300' : 'text-[#64748B]'}>
+                  {etaMs !== null
+                    ? etaMs < 600
+                      ? 'أقل من ثانية'
+                      : `~${formatDurationCompact(etaMs)}`
+                    : 'جاري التقدير...'}
+                </span>
               </span>
             </div>
           )}
@@ -569,7 +771,7 @@ export const AutoNestProgressBar: React.FC<AutoNestProgressBarProps> = React.mem
           {isNestingFinished && (
             <button
               type="button"
-              onClick={() => setIsDismissed(true)}
+              onClick={handleDismiss}
               className="w-7 h-7 rounded-md bg-[#162030] hover:bg-[#1E2A3D] border border-[#243044] text-[#8B9BB2] hover:text-[#F1F5F9] flex items-center justify-center text-xs cursor-pointer transition-colors"
               title="إغلاق شريط نتائج التعشيش"
               aria-label="إغلاق"
@@ -580,22 +782,41 @@ export const AutoNestProgressBar: React.FC<AutoNestProgressBarProps> = React.mem
         </div>
       </div>
 
-      {/* Animated Progress Hairline with Shimmer Sweep while running & Emerald Settle on completion */}
-      <div className="relative z-10 w-full h-[3px] bg-[#0A0F17] overflow-hidden">
+      {/* Animated Progress Hairline (GPU scaleX) with Shimmer Sweep & Luminous Leading Tip */}
+      <div
+        dir="ltr"
+        className="relative z-10 w-full h-[3px] bg-[#0A0F17] overflow-hidden"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={clampedProgress}
+      >
         <div
-          className="relative h-full overflow-hidden transition-all duration-300 ease-out"
+          className="autonest-bar-fill relative w-full h-full overflow-hidden"
           style={{
-            width: `${clampedProgress}%`,
+            transform: `scaleX(${progressRatio})`,
             backgroundColor: barAccentColor,
           }}
         >
           {visible && (
             <div
               aria-hidden="true"
-              className="autonest-shimmer absolute inset-0 bg-gradient-to-r from-transparent via-white/45 to-transparent"
+              className="autonest-shimmer absolute inset-0 bg-gradient-to-r from-transparent via-white/50 to-transparent"
             />
           )}
         </div>
+        {visible && clampedProgress > 2 && clampedProgress < 100 && (
+          <div
+            aria-hidden="true"
+            className="autonest-bar-tip-track pointer-events-none absolute inset-0"
+            style={{ transform: `translate3d(${clampedProgress}%, 0, 0)` }}
+          >
+            <span
+              className="autonest-bar-tip block w-2 h-full -ml-1 rounded-full bg-white/85"
+              style={{ boxShadow: `0 0 8px 1px ${barAccentColor}` }}
+            />
+          </div>
+        )}
       </div>
 
       {/* Detailed Live Telemetry Strip (smooth collapse shown while nesting is running) */}
@@ -604,58 +825,148 @@ export const AutoNestProgressBar: React.FC<AutoNestProgressBarProps> = React.mem
         data-open={visible ? 'true' : 'false'}
       >
         <div>
-          <div className="px-3 py-1.5 flex items-center justify-between gap-3 flex-wrap text-[10px] font-mono">
-            <div className="flex items-center gap-3 flex-wrap text-[#8B9BB2]">
-              <span className="flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-[#D98A54]" />
+          <div className="px-3 py-1.5 flex items-center justify-between gap-3 flex-wrap text-[10px] font-mono tabular-nums">
+            <div className="flex items-center gap-2.5 flex-wrap text-[#8B9BB2]">
+              <span>
                 القطع:{' '}
-                <b className="text-[#F1F5F9] tabular-nums">{itemsCount}</b>
+                <b className="text-[#F1F5F9]">{itemsCount}</b>
               </span>
-              <span className="text-[#243044]">|</span>
+              <span aria-hidden="true" className="text-[#243044]">·</span>
               <span>
                 اللوح:{' '}
-                <b className="text-[#F1F5F9] tabular-nums">
+                <b className="text-[#F1F5F9]">
                   {sheetWidthMm}×{sheetHeightMm} مم
                 </b>
               </span>
-              <span className="text-[#243044]">|</span>
+              <span aria-hidden="true" className="text-[#243044]">·</span>
               <span>
                 الخلوص:{' '}
-                <b className="text-[#F1F5F9] tabular-nums">{marginMm} مم</b>
+                <b className="text-[#F1F5F9]">{marginMm} مم</b>
               </span>
-              <span className="text-[#243044]">|</span>
+              <span aria-hidden="true" className="text-[#243044]">·</span>
+              <span>
+                الأنوية:{' '}
+                <b className="text-sky-300">
+                  {effectiveActiveWorkers}/{detectedCores}
+                </b>{' '}
+                <span className="inline-flex items-center gap-0.5 align-middle mr-0.5" aria-hidden="true">
+                  {Array.from({ length: Math.min(detectedCores, 8) }).map((_, ci) => {
+                    const activeScaled = Math.round(
+                      (effectiveActiveWorkers / Math.max(1, detectedCores)) * Math.min(detectedCores, 8)
+                    );
+                    return (
+                      <span
+                        key={ci}
+                        className={`inline-block w-1 h-2 rounded-[1px] transition-colors duration-200 ${
+                          ci < Math.max(effectiveActiveWorkers > 0 ? 1 : 0, activeScaled)
+                            ? 'bg-sky-400'
+                            : 'bg-[#243044]'
+                        }`}
+                      />
+                    );
+                  })}
+                </span>
+              </span>
+              <span aria-hidden="true" className="text-[#243044]">·</span>
               <span>
                 الوقت:{' '}
-                <b className="text-[#D98A54] tabular-nums">
+                <b className="text-[#D98A54]">
                   {formatDurationCompact(elapsedMs)}
                 </b>
               </span>
+              <span aria-hidden="true" className="text-[#243044]">·</span>
+              <span>
+                المتبقي:{' '}
+                <b className={etaMs !== null ? 'text-emerald-400' : 'text-[#8B9BB2]'}>
+                  {etaMs !== null
+                    ? etaMs < 600
+                      ? '< 0.6s'
+                      : `~${formatDurationCompact(etaMs)}`
+                    : '...'}
+                </b>
+              </span>
+              {livePartsPerSec !== null && (
+                <>
+                  <span aria-hidden="true" className="text-[#243044] hidden lg:inline">·</span>
+                  <span className="hidden lg:inline">
+                    السرعة:{' '}
+                    <b className="text-[#F1F5F9]">{livePartsPerSec} قطعة/ث</b>
+                  </span>
+                </>
+              )}
               {latestGenStat && (
                 <>
-                  <span className="text-[#243044]">|</span>
+                  <span aria-hidden="true" className="text-[#243044]">·</span>
                   <span>
                     الجيل:{' '}
-                    <b className="text-sky-300 tabular-nums">
+                    <b
+                      key={`gen-${latestGenStat.generation}`}
+                      className="autonest-stat-tick inline-block text-sky-300"
+                    >
                       {latestGenStat.generation}/{latestGenStat.totalGenerations}
                     </b>
+                    {latestGenStat.workerId !== undefined && (
+                      <span className="text-[#64748B] mr-1">(W{latestGenStat.workerId})</span>
+                    )}
                   </span>
-                  <span className="text-[#243044]">|</span>
+                  <span aria-hidden="true" className="text-[#243044]">·</span>
                   <span>
                     أفضل لياقة:{' '}
-                    <b className="text-emerald-400 tabular-nums">
-                      {latestGenStat.maxFitnessScore.toFixed(1)}
+                    <b className="text-emerald-400">
+                      {animatedLatestFitness.toFixed(1)}
                     </b>
+                    {fitnessDelta > 0.05 && (
+                      <span
+                        key={`delta-${latestGenStat.generation}`}
+                        className="autonest-stat-tick inline-block text-emerald-300/90 mr-1"
+                      >
+                        (+{fitnessDelta.toFixed(1)})
+                      </span>
+                    )}
                   </span>
                 </>
               )}
             </div>
 
-            {activeConvergenceStats.length >= 2 && (
-              <div className="flex items-center gap-1.5 text-[#8B9BB2]">
-                <span className="font-sans text-[9.5px]">منحنى التحسّن</span>
-                <LiveSparkline stats={activeConvergenceStats} color="#34D399" />
+            <div className="flex items-center gap-3 shrink-0">
+              {/* Compact 4-stage progress rail */}
+              <div className="hidden xl:flex items-center gap-1.5 font-sans text-[9.5px]">
+                {STAGE_STEPS.map((label, idx) => {
+                  const isDone = idx < activeStageIndex;
+                  const isActive = idx === activeStageIndex;
+                  return (
+                    <React.Fragment key={label}>
+                      {idx > 0 && (
+                        <span
+                          aria-hidden="true"
+                          className={`w-3 h-px transition-colors duration-300 ${
+                            idx <= activeStageIndex ? 'bg-[#D98A54]' : 'bg-[#243044]'
+                          }`}
+                        />
+                      )}
+                      <span
+                        className={`transition-colors duration-300 whitespace-nowrap ${
+                          isActive
+                            ? 'text-[#D98A54] font-bold'
+                            : isDone
+                            ? 'text-emerald-400/90'
+                            : 'text-[#64748B]'
+                        }`}
+                      >
+                        {label}
+                      </span>
+                    </React.Fragment>
+                  );
+                })}
               </div>
-            )}
+
+              {activeConvergenceStats.length >= 2 && (
+                <div className="flex items-center gap-1.5 text-[#8B9BB2]">
+                  <span className="font-sans text-[9.5px]">منحنى التحسّن</span>
+                  <LiveSparkline stats={activeConvergenceStats} color="#34D399" />
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -1032,10 +1343,10 @@ export const AutoNestProgressBar: React.FC<AutoNestProgressBarProps> = React.mem
                       {animatedCompactEff.toFixed(1)}%
                     </span>
                   </div>
-                  <div className="w-full h-1.5 bg-[#0A0F17] rounded-full overflow-hidden border border-[#243044]">
+                  <div dir="ltr" className="w-full h-1.5 bg-[#0A0F17] rounded-full overflow-hidden border border-[#243044]">
                     <div
-                      style={{ width: `${Math.min(100, Math.max(0, compactEff))}%` }}
-                      className="h-full bg-[#D98A54] transition-all duration-500 ease-out"
+                      style={{ transform: `scaleX(${Math.min(1, Math.max(0, compactEff / 100))})` }}
+                      className="autonest-bar-fill w-full h-full bg-[#D98A54]"
                     />
                   </div>
                   <div className="flex items-center justify-between text-[10px] font-mono text-[#8B9BB2]">
@@ -1048,7 +1359,7 @@ export const AutoNestProgressBar: React.FC<AutoNestProgressBarProps> = React.mem
                   <div className="flex items-center justify-between text-[#8B9BB2]">
                     <span>مساحة القطع:</span>
                     <b className="text-[#F1F5F9] tabular-nums">
-                      {Math.round((metrics.partsAreaMm2 ?? 0) / 100)} cm²
+                      {Math.round(animatedPartsAreaCm2)} cm²
                     </b>
                   </div>
                   <div className="flex items-center justify-between text-[#8B9BB2]">
@@ -1073,7 +1384,7 @@ export const AutoNestProgressBar: React.FC<AutoNestProgressBarProps> = React.mem
                   <div className="flex items-center justify-between text-[#8B9BB2]">
                     <span>طول التلاحم المشترك:</span>
                     <b className="text-[#D98A54] tabular-nums">
-                      {metrics.totalContactPerimeterMm ?? 0} مم
+                      {Math.round(animatedContactMm)} مم
                     </b>
                   </div>
                   <div className="flex items-center justify-between text-[#8B9BB2]">
@@ -1201,8 +1512,8 @@ export const AutoNestProgressBar: React.FC<AutoNestProgressBarProps> = React.mem
                   <span>·</span>
                   <span>
                     معدل المعالجة:{' '}
-                    <b className="text-emerald-400">
-                      {metrics.batchPoolTelemetry.throughputPerSec} جين/ث
+                    <b className="text-emerald-400 tabular-nums">
+                      {Math.round(animatedPoolThroughput)} جين/ث
                     </b>
                   </span>
                   <span>·</span>
@@ -1321,10 +1632,10 @@ export const AutoNestProgressBar: React.FC<AutoNestProgressBarProps> = React.mem
                           <span className="text-[#8B9BB2]">الأعلى:</span>
                           <b className="text-[#D98A54]">{g.maxFitnessScore.toFixed(1)}</b>
                         </div>
-                        <div className="w-full h-1 bg-[#0A0F17] rounded-full overflow-hidden">
+                        <div dir="ltr" className="w-full h-1 bg-[#0A0F17] rounded-full overflow-hidden">
                           <div
-                            style={{ width: `${ratioPct}%` }}
-                            className="h-full bg-[#D98A54] transition-all duration-500 ease-out"
+                            style={{ transform: `scaleX(${Math.min(1, Math.max(0.15, ratioPct / 100))})` }}
+                            className="autonest-bar-fill w-full h-full bg-[#D98A54]"
                           />
                         </div>
                       </div>

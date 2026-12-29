@@ -31,6 +31,10 @@ export const ASSEMBLED_BOX_TOOL_KEYS = new Set<string>([
   'DeskPenCaddyBox',
   'BookKeepsakeBox',
   'PyramidGiftBox',
+  'SnapFitRelayEnclosure',
+  'TwoPartJewelryVaultBox',
+  'AngledInstrumentConsole',
+  'CableOrganizerDockBox',
 ]);
 
 export function isSpecializedAssembledBoxTool(toolKey?: string): boolean {

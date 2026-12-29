@@ -58,7 +58,9 @@ export class ExtendedBoxEngines {
     const D = Math.max(55, Number(params.depth) || 105);
     const H = Math.max(30, Number(params.height) || 55);
     const t = Math.max(1.5, Math.min(6, Number(params.thickness) || 3));
-    const kerf = Math.max(0, Math.min(0.5, Number(params.kerf ?? 0.15)));
+    const rawKerf = Math.max(0, Math.min(0.5, Number(params.kerf ?? 0.15)));
+    const joinTol = BoxMakerEngine.resolveJoineryTolerance(rawKerf, t, params);
+    const kerf = joinTol.effectiveKerfOffsetMm;
     const fingerMode = BoxMakerEngine.parseCombFingerMode(params.fingerMode);
     const hingePitch = Math.max(1.8, Math.min(4.5, Number(params.hingePitch) || 2.5));
     const addLatch = !String(params.latchStyle || '').toLowerCase().includes('none') && !String(params.latchStyle || '').includes('بدون');
@@ -253,7 +255,9 @@ export class ExtendedBoxEngines {
     const cols = Math.max(1, Math.min(4, Math.round(Number(params.drawerCols) || 2)));
     const rows = Math.max(2, Math.min(5, Math.round(Number(params.drawerRows) || 3)));
     const t = Math.max(2, Math.min(8, Number(params.thickness) || 3));
-    const kerf = Math.max(0, Math.min(0.5, Number(params.kerf ?? 0.15)));
+    const rawKerf = Math.max(0, Math.min(0.5, Number(params.kerf ?? 0.15)));
+    const joinTol = BoxMakerEngine.resolveJoineryTolerance(rawKerf, t, params);
+    const kerf = joinTol.effectiveKerfOffsetMm;
     const clearance = Math.max(0.3, Math.min(2.0, Number(params.drawerClearance ?? 0.8)));
     const fingerMode = BoxMakerEngine.parseCombFingerMode(params.fingerMode);
     const scopeRaw = String(params.scope || 'full').toLowerCase();
@@ -533,7 +537,9 @@ export class ExtendedBoxEngines {
     const outerR = Math.max(35, Number(params.outerRadius) || 75);
     const H = Math.max(25, Number(params.height) || 65);
     const t = Math.max(1.5, Math.min(8, Number(params.thickness) || 3));
-    const kerf = Math.max(0, Math.min(0.5, Number(params.kerf ?? 0.15)));
+    const rawKerf = Math.max(0, Math.min(0.5, Number(params.kerf ?? 0.15)));
+    const joinTol = BoxMakerEngine.resolveJoineryTolerance(rawKerf, t, params);
+    const kerf = joinTol.effectiveKerfOffsetMm;
     const lidOverhang = Math.max(0, Math.min(12, Number(params.lidOverhang ?? 4)));
     const lidClearance = Math.max(0.15, Math.min(1.2, Number(params.lidClearance ?? 0.35)));
     const fingerMode = BoxMakerEngine.parseCombFingerMode(params.fingerMode);
@@ -686,7 +692,9 @@ export class ExtendedBoxEngines {
     const headerH = Math.max(0, Math.min(80, Number(params.headerHeight ?? 28)));
     const compartments = Math.max(1, Math.min(5, Math.round(Number(params.compartments) || 3)));
     const t = Math.max(2, Math.min(8, Number(params.thickness) || 3));
-    const kerf = Math.max(0, Math.min(0.5, Number(params.kerf ?? 0.15)));
+    const rawKerf = Math.max(0, Math.min(0.5, Number(params.kerf ?? 0.15)));
+    const joinTol = BoxMakerEngine.resolveJoineryTolerance(rawKerf, t, params);
+    const kerf = joinTol.effectiveKerfOffsetMm;
     const fingerMode = BoxMakerEngine.parseCombFingerMode(params.fingerMode);
     const addScoop = !String(params.frontScoop || '').toLowerCase().includes('flat') && !String(params.frontScoop || '').includes('مستقيم');
     const gap = Math.max(10, t * 3.2);
@@ -863,6 +871,549 @@ export class ExtendedBoxEngines {
 
     const totalW = maxRightX + t * 2;
     const totalH = row3Y + t;
+    return {
+      svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -8 ${totalW + 16} ${totalH + 16}" width="${totalW}mm" height="${totalH}mm">${svgBody}</svg>`,
+      dxf: convertPathsToDXF(dxfPaths),
+      widthMm: Math.round(totalW),
+      heightMm: Math.round(totalH),
+      partsCount,
+      cutPathLengthMm: calcCutLen(dxfPaths),
+    };
+  }
+
+  /**
+   * 5. Snap-Fit Relay & Microcontroller Enclosure (PCB Standoffs, Cable Glands, Mounting Flanges & Louvers)
+   */
+  static generateSnapFitRelayEnclosure(params: Record<string, any>): EngineOutput {
+    const W = Math.max(65, Number(params.width) || 150);
+    const D = Math.max(55, Number(params.depth) || 105);
+    const H = Math.max(32, Number(params.height) || 56);
+    const t = Math.max(1.5, Math.min(8, Number(params.thickness) || 3));
+    const rawKerf = Math.max(0, Math.min(0.6, Number(params.kerf ?? 0.15)));
+    const fingerMode = BoxMakerEngine.parseCombFingerMode(params.fingerMode);
+    const joinOpts = {
+      fingerMode,
+      fitTolerance: params.fitTolerance,
+      jointClearance: params.jointClearance,
+      kerfCompensationPercent: params.kerfCompensationPercent,
+      fingerDepthAllowance: params.fingerDepthAllowance,
+    };
+    const built = BoxMakerEngine.buildBoxPanels(W, D, H, t, 14, rawKerf, true, joinOpts);
+    const { panels, effectiveKerf, joineryTolerance, gap } = built;
+
+    const glandCount = Math.max(0, Math.min(6, Math.round(Number(params.glandCount ?? 3))));
+    const glandDia = Math.max(6, Math.min(20, Number(params.glandDiameter) || 12));
+    const ventSlots = Math.max(0, Math.min(12, Math.round(Number(params.ventSlotsCount ?? 5))));
+    const pcbX = Math.max(20, Math.min(W - 18, Number(params.pcbHoleSpacingX) || Math.round(W * 0.65)));
+    const pcbY = Math.max(20, Math.min(D - 18, Number(params.pcbHoleSpacingY) || Math.round(D * 0.62)));
+    const addFlanges =
+      !String(params.mountingFlanges || '').toLowerCase().includes('none') &&
+      !String(params.mountingFlanges || '').includes('بدون');
+
+    const dxfPaths: VecPath[] = [];
+    let svgBody = '';
+    const addCut = (pts: [number, number][]) => {
+      dxfPaths.push({ layer: 'CUT', points: pts, closed: true });
+      svgBody += `<path d="${ptsToSvgD(pts, true)}" fill="none" stroke="#ef4444" stroke-width="0.35" vector-effect="non-scaling-stroke" data-layer="CUT"/>\n`;
+    };
+    const addLabel = (cx: number, cy: number, text: string, size = 3.8) => {
+      svgBody += `<text x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" fill="#3b82f6" font-size="${size.toFixed(1)}" font-family="monospace" text-anchor="middle" dominant-baseline="middle" data-layer="SCORE">${text}</text>\n`;
+    };
+
+    const panelByName = new Map(panels.map((p) => [p.label.toUpperCase(), p]));
+    let maxRight = 0;
+    let maxBottom = 0;
+
+    for (const p of panels) {
+      addCut(p.pts);
+      maxRight = Math.max(maxRight, p.ox + p.w);
+      maxBottom = Math.max(maxBottom, p.oy + p.h);
+      const cx = p.ox + p.w * 0.5;
+      const cy = p.oy + p.h * 0.5;
+      const key = p.label.toUpperCase();
+
+      if (key === 'BOTTOM') {
+        for (const sx of [-1, 1]) {
+          for (const sy of [-1, 1]) {
+            addCut(circlePts(cx + (sx * pcbX) * 0.5, cy + (sy * pcbY) * 0.5, 1.65, 20));
+          }
+        }
+        addLabel(cx, cy, `RELAY BASE (${W}x${D}) | GAP ${joineryTolerance.predictedPhysicalGapMm.toFixed(2)}mm`);
+      } else if (key === 'TOP') {
+        if (ventSlots > 0) {
+          const spanY = Math.max(12, D * 0.54);
+          const slotLen = Math.max(18, W * 0.62);
+          const stepY = ventSlots > 1 ? spanY / (ventSlots - 1) : 0;
+          const slotH = Math.max(2.2, Math.min(3.8, ventSlots > 1 ? stepY * 0.44 : 3.2));
+          for (let i = 0; i < ventSlots; i++) {
+            const sy = cy - (ventSlots > 1 ? spanY * 0.5 : 0) + i * stepY - slotH * 0.5;
+            addCut(rectPts(cx - slotLen * 0.5, sy, slotLen, slotH));
+          }
+        }
+        // Status LED indicator holes along front edge
+        for (let l = 0; l < 3; l++) {
+          addCut(circlePts(cx - 10 + l * 10, p.oy + Math.max(t + 6, D * 0.14), 1.6, 16));
+        }
+        addLabel(cx, p.oy + D - Math.max(t + 6, 9), `VENT LID (${ventSlots} LOUVERS)`);
+      } else if (key === 'FRONT') {
+        if (glandCount > 0) {
+          const usableSpan = W - Math.max(22, t * 6);
+          const spacing = glandCount > 1 ? usableSpan / (glandCount - 1) : 0;
+          const r = Math.min(glandDia * 0.5, (H - t * 4) * 0.36);
+          for (let g = 0; g < glandCount; g++) {
+            const gx = glandCount > 1 ? p.ox + (W - usableSpan) * 0.5 + g * spacing : cx;
+            addCut(circlePts(gx, cy, r, 24));
+          }
+        }
+        addLabel(cx, p.oy + H - Math.max(t + 4, 7), `FRONT GLANDS (${glandCount}x Ø${glandDia})`);
+      } else if (key === 'BACK') {
+        // USB + DC Barrel Jack cutouts
+        const usbW = Math.min(18, W * 0.18);
+        const usbH = Math.min(11, H * 0.34);
+        addCut(rectPts(p.ox + W * 0.25 - usbW * 0.5, cy - usbH * 0.5, usbW, usbH));
+        addCut(circlePts(p.ox + W * 0.72, cy, Math.min(5.8, (H - t * 4) * 0.3), 20));
+        addLabel(cx, p.oy + H - Math.max(t + 4, 7), `REAR I/O PANEL`);
+      } else {
+        // Snap-release / cable tie pass-through slots on sides
+        const slotW = Math.min(16, D * 0.22);
+        addCut(rectPts(cx - slotW * 0.5, cy - 2.2, slotW, 4.4));
+        addLabel(cx, p.oy + H - Math.max(t + 4, 7), key);
+      }
+    }
+
+    let partsCount = panels.length;
+    if (addFlanges) {
+      const topP = panelByName.get('TOP');
+      const flangeW = Math.max(18, t * 5.5);
+      const flangeH = D;
+      const flangeBaseY = maxBottom + gap;
+      const tabLen = Math.max(10, flangeH * 0.24);
+      const slotW = Math.max(0.8, t - effectiveKerf);
+      for (let f = 0; f < 2; f++) {
+        const fx = gap + f * (flangeW + gap + 6);
+        addCut(rectPts(fx, flangeBaseY, flangeW, flangeH));
+        // Elongated M4 wall/DIN mounting slots
+        const mW = 4.6;
+        const mH = 12;
+        addCut(rectPts(fx + flangeW * 0.5 - mW * 0.5, flangeBaseY + flangeH * 0.22 - mH * 0.5, mW, mH));
+        addCut(rectPts(fx + flangeW * 0.5 - mW * 0.5, flangeBaseY + flangeH * 0.78 - mH * 0.5, mW, mH));
+        addLabel(fx + flangeW * 0.5, flangeBaseY + flangeH * 0.5, `EAR ${f + 1}`, 3.0);
+        // Matching bonding slot etched near inner edge
+        if (topP) {
+          addCut(rectPts(fx + flangeW * 0.2, flangeBaseY + (flangeH - tabLen) * 0.5, slotW, tabLen));
+        }
+        maxRight = Math.max(maxRight, fx + flangeW);
+        maxBottom = Math.max(maxBottom, flangeBaseY + flangeH);
+        partsCount++;
+      }
+    }
+
+    const totalW = maxRight + gap;
+    const totalH = maxBottom + gap;
+    return {
+      svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -8 ${totalW + 16} ${totalH + 16}" width="${totalW}mm" height="${totalH}mm">${svgBody}</svg>`,
+      dxf: convertPathsToDXF(dxfPaths),
+      widthMm: Math.round(totalW),
+      heightMm: Math.round(totalH),
+      partsCount,
+      cutPathLengthMm: calcCutLen(dxfPaths),
+    };
+  }
+
+  /**
+   * 6. Dual-Tier Jewelry Vault Box with Lift-Out Compartment Tray & Interlocking Cross Dividers
+   */
+  static generateTwoPartJewelryVaultBox(params: Record<string, any>): EngineOutput {
+    const W = Math.max(90, Number(params.width) || 190);
+    const D = Math.max(70, Number(params.depth) || 135);
+    const H = Math.max(48, Number(params.height) || 88);
+    const t = Math.max(1.5, Math.min(8, Number(params.thickness) || 3));
+    const rawKerf = Math.max(0, Math.min(0.6, Number(params.kerf ?? 0.15)));
+    const trayClearance = Math.max(0.2, Math.min(2.5, Number(params.trayClearance) || 0.8));
+    const trayRatio = Math.max(0.28, Math.min(0.55, Number(params.trayHeightRatio) || 0.38));
+    const trayCols = Math.max(1, Math.min(5, Math.round(Number(params.trayCols) || 3)));
+    const trayRows = Math.max(1, Math.min(4, Math.round(Number(params.trayRows) || 2)));
+    const windowStyle = String(params.lidWindowStyle || 'rounded');
+    const fingerMode = BoxMakerEngine.parseCombFingerMode(params.fingerMode);
+    const joinOpts = {
+      fingerMode,
+      fitTolerance: params.fitTolerance,
+      jointClearance: params.jointClearance,
+      kerfCompensationPercent: params.kerfCompensationPercent,
+      fingerDepthAllowance: params.fingerDepthAllowance,
+    };
+
+    const outer = BoxMakerEngine.buildBoxPanels(W, D, H, t, 14, rawKerf, true, joinOpts);
+    const { effectiveKerf, joineryTolerance, gap } = outer;
+
+    const innerW = Math.max(40, W - 2 * t);
+    const innerD = Math.max(36, D - 2 * t);
+    const innerH = Math.max(30, H - 2 * t);
+    const trayW = Math.max(32, innerW - 2 * trayClearance);
+    const trayD = Math.max(28, innerD - 2 * trayClearance);
+    const trayH = Math.max(18, Math.round(innerH * trayRatio));
+    const tray = BoxMakerEngine.buildBoxPanels(trayW, trayD, trayH, t, 12, rawKerf, false, joinOpts);
+
+    const dxfPaths: VecPath[] = [];
+    let svgBody = '';
+    const addCut = (pts: [number, number][]) => {
+      dxfPaths.push({ layer: 'CUT', points: pts, closed: true });
+      svgBody += `<path d="${ptsToSvgD(pts, true)}" fill="none" stroke="#ef4444" stroke-width="0.35" vector-effect="non-scaling-stroke" data-layer="CUT"/>\n`;
+    };
+    const addLabel = (cx: number, cy: number, text: string, size = 3.6) => {
+      svgBody += `<text x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" fill="#3b82f6" font-size="${size.toFixed(1)}" font-family="monospace" text-anchor="middle" dominant-baseline="middle" data-layer="SCORE">${text}</text>\n`;
+    };
+
+    let maxRight = 0;
+    let maxBottom = 0;
+
+    // 1. Outer Vault Box (6 panels)
+    for (const p of outer.panels) {
+      addCut(p.pts);
+      maxRight = Math.max(maxRight, p.ox + p.w);
+      maxBottom = Math.max(maxBottom, p.oy + p.h);
+      const cx = p.ox + p.w * 0.5;
+      const cy = p.oy + p.h * 0.5;
+      const key = p.label.toUpperCase();
+      if (key === 'TOP') {
+        const lowerWin = windowStyle.toLowerCase();
+        if (!lowerWin.includes('بدون') && !lowerWin.includes('solid')) {
+          const winW = Math.max(28, W * 0.56);
+          const winH = Math.max(22, D * 0.48);
+          if (lowerWin.includes('oval') || lowerWin.includes('بيضاوي')) {
+            const pts: [number, number][] = [];
+            for (let i = 0; i < 36; i++) {
+              const a = (i / 36) * Math.PI * 2;
+              pts.push([cx + Math.cos(a) * winW * 0.5, cy + Math.sin(a) * winH * 0.5]);
+            }
+            addCut(pts);
+          } else {
+            addCut(rectPts(cx - winW * 0.5, cy - winH * 0.5, winW, winH));
+          }
+        }
+        addLabel(cx, p.oy + D - Math.max(t + 6, 9), `VAULT LID (${W}x${D})`);
+      } else {
+        addLabel(cx, cy, `OUTER ${key}`);
+      }
+    }
+
+    // 2. Lift-Out Inner Tray (5 panels) shifted below outer box
+    const trayOffsetY = maxBottom + gap + 6;
+    for (const p of tray.panels) {
+      const shifted = p.pts.map(([x, y]): [number, number] => [x, y + trayOffsetY]);
+      addCut(shifted);
+      maxRight = Math.max(maxRight, p.ox + p.w);
+      maxBottom = Math.max(maxBottom, p.oy + p.h + trayOffsetY);
+      const cx = p.ox + p.w * 0.5;
+      const cy = p.oy + p.h * 0.5 + trayOffsetY;
+      const key = p.label.toUpperCase();
+      if (key === 'LEFT' || key === 'RIGHT') {
+        // Finger-lift slot for removing upper tray effortlessly
+        const liftW = Math.min(24, trayD * 0.34);
+        addCut(rectPts(cx - liftW * 0.5, p.oy + trayOffsetY + Math.max(t + 3, trayH * 0.28), liftW, Math.max(5.5, trayH * 0.24)));
+      }
+      addLabel(cx, cy, `TRAY ${key}`, 3.1);
+    }
+
+    // 3. Tray Support Cleats (2x resting strips glued inside outer walls) + Cross Dividers
+    const row3Y = maxBottom + gap + 4;
+    let curX = gap;
+    let rowMaxH = 0;
+    const cleatH = Math.max(8, Math.min(18, innerH * 0.22));
+    for (let c = 0; c < 2; c++) {
+      addCut(rectPts(curX, row3Y, innerD - 1, cleatH));
+      addLabel(curX + (innerD - 1) * 0.5, row3Y + cleatH * 0.5, `CLEAT ${c + 1}`, 2.8);
+      curX += innerD + gap;
+      rowMaxH = Math.max(rowMaxH, cleatH);
+    }
+
+    const divH = Math.max(10, trayH - t - 1);
+    const slotW = Math.max(0.8, t - effectiveKerf);
+    const divSpanX = Math.max(16, trayW - 2 * t);
+    const divSpanY = Math.max(16, trayD - 2 * t);
+    let partsCount = outer.panels.length + tray.panels.length + 2;
+
+    const divRowY = row3Y + rowMaxH + gap;
+    let divX = gap;
+    let divMaxH = 0;
+    if (trayRows > 1) {
+      for (let r = 0; r < trayRows - 1; r++) {
+        if (divX + divSpanX > Math.max(maxRight, 420) && divX > gap) {
+          divX = gap;
+        }
+        const pts: [number, number][] = [
+          [divX, divRowY],
+        ];
+        if (trayCols > 1) {
+          for (let c = 1; c < trayCols; c++) {
+            const sx = divX + (c * divSpanX) / trayCols;
+            pts.push([sx - slotW * 0.5, divRowY], [sx - slotW * 0.5, divRowY + divH * 0.5], [sx + slotW * 0.5, divRowY + divH * 0.5], [sx + slotW * 0.5, divRowY]);
+          }
+        }
+        pts.push([divX + divSpanX, divRowY], [divX + divSpanX, divRowY + divH], [divX, divRowY + divH]);
+        addCut(BoxMakerEngine.cleanPolygonPoints(pts));
+        addLabel(divX + divSpanX * 0.5, divRowY + divH * 0.72, `DIV-X ${r + 1}`, 2.8);
+        divX += divSpanX + gap;
+        divMaxH = Math.max(divMaxH, divH);
+        partsCount++;
+      }
+    }
+    const div2Y = divRowY + (divMaxH > 0 ? divMaxH + gap : 0);
+    let div2X = gap;
+    if (trayCols > 1) {
+      for (let c = 0; c < trayCols - 1; c++) {
+        const pts: [number, number][] = [[div2X, div2Y], [div2X + divSpanY, div2Y], [div2X + divSpanY, div2Y + divH]];
+        if (trayRows > 1) {
+          for (let r = trayRows - 1; r >= 1; r--) {
+            const sx = div2X + (r * divSpanY) / trayRows;
+            pts.push([sx + slotW * 0.5, div2Y + divH], [sx + slotW * 0.5, div2Y + divH * 0.5], [sx - slotW * 0.5, div2Y + divH * 0.5], [sx - slotW * 0.5, div2Y + divH]);
+          }
+        }
+        pts.push([div2X, div2Y + divH]);
+        addCut(BoxMakerEngine.cleanPolygonPoints(pts));
+        addLabel(div2X + divSpanY * 0.5, div2Y + divH * 0.28, `DIV-Y ${c + 1}`, 2.8);
+        div2X += divSpanY + gap;
+        partsCount++;
+      }
+    }
+
+    maxRight = Math.max(maxRight, curX, divX, div2X);
+    maxBottom = Math.max(maxBottom, trayCols > 1 ? div2Y + divH : divRowY + divMaxH);
+    addLabel(gap + 80, maxBottom + gap * 0.5, `FIT GAP ${joineryTolerance.predictedPhysicalGapMm.toFixed(2)}mm | ${joineryTolerance.fitCategory.toUpperCase()}`, 3.2);
+
+    const totalW = maxRight + gap;
+    const totalH = maxBottom + gap * 1.4;
+    return {
+      svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -8 ${totalW + 16} ${totalH + 16}" width="${totalW}mm" height="${totalH}mm">${svgBody}</svg>`,
+      dxf: convertPathsToDXF(dxfPaths),
+      widthMm: Math.round(totalW),
+      heightMm: Math.round(totalH),
+      partsCount,
+      cutPathLengthMm: calcCutLen(dxfPaths),
+    };
+  }
+
+  /**
+   * 7. Angled Desktop Instrument & Control Console (Sloped Top Face, Display Bezel, Dials & Toggle Switches)
+   */
+  static generateAngledInstrumentConsole(params: Record<string, any>): EngineOutput {
+    const W = Math.max(85, Number(params.width) || 185);
+    const D = Math.max(75, Number(params.depth) || 135);
+    const backH = Math.max(55, Number(params.backHeight) || 95);
+    const frontH = Math.max(24, Math.min(backH - 18, Number(params.frontHeight) || 44));
+    const t = Math.max(1.5, Math.min(8, Number(params.thickness) || 3));
+    const rawKerf = Math.max(0, Math.min(0.6, Number(params.kerf ?? 0.15)));
+    const joinTol = BoxMakerEngine.resolveJoineryTolerance(rawKerf, t, params);
+    const kerf = joinTol.effectiveKerfOffsetMm;
+    const jd = joinTol.jointDepthMm;
+    const fingerMode = BoxMakerEngine.parseCombFingerMode(params.fingerMode);
+    const dialCount = Math.max(0, Math.min(8, Math.round(Number(params.dialCount ?? 3))));
+    const switchCount = Math.max(0, Math.min(8, Math.round(Number(params.switchCount ?? 3))));
+    const hasDisplay =
+      !String(params.displayCutout || '').toLowerCase().includes('none') &&
+      !String(params.displayCutout || '').includes('بدون');
+    const gap = Math.max(10, t * 3.5);
+
+    const tabsW = BoxMakerEngine.computeAutoCombFingerCount(Math.max(12, W - 2 * t), t, fingerMode);
+    const tabsD = BoxMakerEngine.computeAutoCombFingerCount(Math.max(12, D - 2 * t), t, fingerMode);
+    const tabsBackH = BoxMakerEngine.computeAutoCombFingerCount(Math.max(12, backH - t), t, fingerMode);
+    const tabsFrontH = BoxMakerEngine.computeAutoCombFingerCount(Math.max(12, frontH - t), t, fingerMode);
+    const slopeLen = Number(Math.hypot(D, backH - frontH).toFixed(3));
+    const tabsSlope = BoxMakerEngine.computeAutoCombFingerCount(Math.max(16, slopeLen - 2 * t), t, fingerMode);
+
+    const dxfPaths: VecPath[] = [];
+    let svgBody = '';
+    const addCut = (pts: [number, number][]) => {
+      dxfPaths.push({ layer: 'CUT', points: pts, closed: true });
+      svgBody += `<path d="${ptsToSvgD(pts, true)}" fill="none" stroke="#ef4444" stroke-width="0.35" vector-effect="non-scaling-stroke" data-layer="CUT"/>\n`;
+    };
+    const addLabel = (cx: number, cy: number, text: string, size = 3.8) => {
+      svgBody += `<text x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" fill="#3b82f6" font-size="${size.toFixed(1)}" font-family="monospace" text-anchor="middle" dominant-baseline="middle" data-layer="SCORE">${text}</text>\n`;
+    };
+
+    // Row 1: Bottom Base + Sloped Control Face Panel
+    const baseOx = gap;
+    const baseOy = gap;
+    addCut(BoxMakerEngine.buildCombPanel('bottom_top', W, D, t, tabsW, tabsD, kerf, baseOx, baseOy, false, jd).points);
+    addLabel(baseOx + W * 0.5, baseOy + D * 0.5, `CONSOLE BASE (${W}x${D}) | GAP ${joinTol.predictedPhysicalGapMm.toFixed(2)}mm`);
+
+    const faceOx = baseOx + W + gap;
+    const faceOy = gap;
+    addCut(BoxMakerEngine.buildCombPanel('bottom_top', W, slopeLen, t, tabsW, tabsSlope, kerf, faceOx, faceOy, false, jd).points);
+    if (hasDisplay) {
+      const dispW = Math.min(W * 0.56, 92);
+      const dispH = Math.min(slopeLen * 0.34, 46);
+      addCut(rectPts(faceOx + (W - dispW) * 0.5, faceOy + slopeLen * 0.28 - dispH * 0.5, dispW, dispH));
+    }
+    if (dialCount > 0) {
+      const span = Math.max(24, W - 36);
+      const step = dialCount > 1 ? span / (dialCount - 1) : 0;
+      const yDials = faceOy + slopeLen * (hasDisplay ? 0.62 : 0.40);
+      for (let i = 0; i < dialCount; i++) {
+        const dx = dialCount > 1 ? faceOx + (W - span) * 0.5 + i * step : faceOx + W * 0.5;
+        addCut(circlePts(dx, yDials, 3.6, 20));
+      }
+    }
+    if (switchCount > 0) {
+      const span = Math.max(24, W - 44);
+      const step = switchCount > 1 ? span / (switchCount - 1) : 0;
+      const ySw = faceOy + slopeLen * 0.81;
+      for (let i = 0; i < switchCount; i++) {
+        const sx = switchCount > 1 ? faceOx + (W - span) * 0.5 + i * step : faceOx + W * 0.5;
+        addCut(circlePts(sx, ySw, 3.2, 18));
+      }
+    }
+    addLabel(faceOx + W * 0.5, faceOy + slopeLen - Math.max(t + 6, 9), `CONTROL FACE (${W}x${slopeLen.toFixed(0)})`);
+
+    // Row 2: Rear Wall + Front Wall
+    const row2Y = Math.max(baseOy + D, faceOy + slopeLen) + gap;
+    const backOx = gap;
+    addCut(BoxMakerEngine.buildCombPanel('front_back', W, backH, t, tabsW, tabsBackH, kerf, backOx, row2Y, true, jd).points);
+    // Power & data rear cutouts
+    addCut(rectPts(backOx + W * 0.24 - 11, row2Y + backH * 0.52 - 7, 22, 14));
+    addCut(circlePts(backOx + W * 0.72, row2Y + backH * 0.52, 6, 20));
+    addLabel(backOx + W * 0.5, row2Y + backH * 0.26, `REAR WALL (${W}x${backH})`);
+
+    const frontOx = backOx + W + gap;
+    addCut(BoxMakerEngine.buildCombPanel('front_back', W, frontH, t, tabsW, tabsFrontH, kerf, frontOx, row2Y, true, jd).points);
+    addLabel(frontOx + W * 0.5, row2Y + frontH * 0.5, `FRONT WALL (${W}x${frontH})`);
+
+    // Row 3: Left & Right Trapezoidal Side Walls with mitered sloped top edge
+    const row3Y = row2Y + Math.max(backH, frontH) + gap;
+    const buildTrapezoidSideLocal = (): [number, number][] => {
+      const topSlopePts = BoxMakerEngine.traceCombSide(0, 0, D, backH - frontH, t, tabsSlope, 'female_even', kerf, t, t, false, false, true);
+      const raw: [number, number][] = [
+        ...topSlopePts,
+        ...BoxMakerEngine.traceCombSide(D, backH - frontH, D, backH, t, tabsFrontH, 'female_even', kerf, t, t, false, false, true),
+        ...BoxMakerEngine.traceCombSide(D, backH, 0, backH, t, tabsD, 'female_even', kerf, t, t, false, false, false),
+        ...BoxMakerEngine.traceCombSide(0, backH, 0, 0, t, tabsBackH, 'female_even', kerf, t, t, false, false, true),
+      ];
+      return BoxMakerEngine.cleanPolygonPoints(raw);
+    };
+    const sideLocal = buildTrapezoidSideLocal();
+    const s1Ox = gap;
+    addCut(sideLocal.map(([x, y]) => [s1Ox + x, row3Y + y]));
+    addLabel(s1Ox + D * 0.5, row3Y + backH * 0.68, `LEFT SIDE`);
+
+    const s2Ox = s1Ox + D + gap;
+    addCut(BoxMakerEngine.mirrorPolygonX(sideLocal.map(([x, y]) => [s2Ox + x, row3Y + y]), s2Ox, D));
+    addLabel(s2Ox + D * 0.5, row3Y + backH * 0.68, `RIGHT SIDE`);
+
+    const totalW = Math.max(faceOx + W, frontOx + W, s2Ox + D) + gap;
+    const totalH = row3Y + backH + gap;
+    return {
+      svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -8 ${totalW + 16} ${totalH + 16}" width="${totalW}mm" height="${totalH}mm">${svgBody}</svg>`,
+      dxf: convertPathsToDXF(dxfPaths),
+      widthMm: Math.round(totalW),
+      heightMm: Math.round(totalH),
+      partsCount: 6,
+      cutPathLengthMm: calcCutLen(dxfPaths),
+    };
+  }
+
+  /**
+   * 8. Cable Management & Charging Dock Box (Side Pass-Through Slots, Slotted Lid & Phone-Stand Ridge)
+   */
+  static generateCableOrganizerDockBox(params: Record<string, any>): EngineOutput {
+    const W = Math.max(120, Number(params.width) || 260);
+    const D = Math.max(75, Number(params.depth) || 125);
+    const H = Math.max(60, Number(params.height) || 105);
+    const t = Math.max(1.5, Math.min(8, Number(params.thickness) || 3));
+    const rawKerf = Math.max(0, Math.min(0.6, Number(params.kerf ?? 0.15)));
+    const slotCount = Math.max(2, Math.min(8, Math.round(Number(params.cableSlotCount ?? 4))));
+    const slotWidth = Math.max(6, Math.min(20, Number(params.cableSlotWidth) || 11));
+    const lidClearance = Math.max(0.15, Math.min(2.0, Number(params.lidClearance) || 0.45));
+    const addStand =
+      !String(params.phoneStand || '').toLowerCase().includes('none') &&
+      !String(params.phoneStand || '').includes('بدون');
+    const fingerMode = BoxMakerEngine.parseCombFingerMode(params.fingerMode);
+    const joinOpts = {
+      fingerMode,
+      fitTolerance: params.fitTolerance,
+      jointClearance: params.jointClearance,
+      kerfCompensationPercent: params.kerfCompensationPercent,
+      fingerDepthAllowance: params.fingerDepthAllowance,
+    };
+
+    const built = BoxMakerEngine.buildBoxPanels(W, D, H, t, 16, rawKerf, false, joinOpts);
+    const { panels, effectiveKerf, joineryTolerance, gap } = built;
+
+    const dxfPaths: VecPath[] = [];
+    let svgBody = '';
+    const addCut = (pts: [number, number][]) => {
+      dxfPaths.push({ layer: 'CUT', points: pts, closed: true });
+      svgBody += `<path d="${ptsToSvgD(pts, true)}" fill="none" stroke="#ef4444" stroke-width="0.35" vector-effect="non-scaling-stroke" data-layer="CUT"/>\n`;
+    };
+    const addLabel = (cx: number, cy: number, text: string, size = 3.8) => {
+      svgBody += `<text x="${cx.toFixed(1)}" y="${cy.toFixed(1)}" fill="#3b82f6" font-size="${size.toFixed(1)}" font-family="monospace" text-anchor="middle" dominant-baseline="middle" data-layer="SCORE">${text}</text>\n`;
+    };
+
+    let maxRight = 0;
+    let maxBottom = 0;
+
+    for (const p of panels) {
+      addCut(p.pts);
+      maxRight = Math.max(maxRight, p.ox + p.w);
+      maxBottom = Math.max(maxBottom, p.oy + p.h);
+      const cx = p.ox + p.w * 0.5;
+      const cy = p.oy + p.h * 0.5;
+      const key = p.label.toUpperCase();
+
+      if (key === 'BOTTOM') {
+        // Heat-dissipation vent slots in base for power strips/adapters
+        const ventLen = Math.min(80, W * 0.36);
+        for (let r = -1; r <= 1; r++) {
+          addCut(rectPts(cx - ventLen * 0.5, cy + r * 14 - 2.2, ventLen, 4.4));
+        }
+        addLabel(cx, p.oy + D - Math.max(t + 6, 9), `DOCK BASE (${W}x${D}) | GAP ${joineryTolerance.predictedPhysicalGapMm.toFixed(2)}mm`);
+      } else if (key === 'LEFT' || key === 'RIGHT') {
+        // Side cable pass-through cutouts
+        const uW = Math.min(slotWidth * 2.2, D * 0.32);
+        const uH = Math.min(H * 0.42, 34);
+        addCut(rectPts(cx - uW * 0.5, p.oy + Math.max(t + 6, H * 0.22), uW, uH));
+        addLabel(cx, p.oy + H - Math.max(t + 4, 8), `SIDE ENTRY`);
+      } else if (key === 'FRONT') {
+        // Front power-cord exit slot
+        const cW = Math.min(28, W * 0.14);
+        addCut(rectPts(cx - cW * 0.5, p.oy + H - Math.max(t + 16, 22), cW, 12));
+        addLabel(cx, p.oy + H * 0.35, `FRONT WALL`);
+      } else {
+        addLabel(cx, cy, `BACK WALL`);
+      }
+    }
+
+    // Drop-in Slotted Top Lid (with charging cord exit slots + optional phone-stand ridge)
+    const lidW = Math.max(60, W - 2 * t - 2 * lidClearance);
+    const lidD = Math.max(40, D - 2 * t - 2 * lidClearance);
+    const lidOx = gap;
+    const lidOy = maxBottom + gap;
+    addCut(rectPts(lidOx, lidOy, lidW, lidD));
+    const slotSpan = Math.max(24, lidW - 36);
+    const stepX = slotCount > 1 ? slotSpan / (slotCount - 1) : 0;
+    const lidSlotH = Math.min(24, lidD * 0.24);
+    for (let i = 0; i < slotCount; i++) {
+      const sx = slotCount > 1 ? lidOx + (lidW - slotSpan) * 0.5 + i * stepX : lidOx + lidW * 0.5;
+      addCut(rectPts(sx - slotWidth * 0.5, lidOy + lidD * 0.30 - lidSlotH * 0.5, slotWidth, lidSlotH));
+    }
+    const standSlotW = Math.max(0.8, t - effectiveKerf);
+    let partsCount = panels.length + 1;
+    if (addStand) {
+      // Interlocking slot near rear of lid to hold phone-stand backrest bar
+      const ridgeLen = Math.min(130, lidW * 0.62);
+      addCut(rectPts(lidOx + (lidW - ridgeLen) * 0.5, lidOy + lidD * 0.72 - standSlotW * 0.5, ridgeLen, standSlotW));
+      const barOx = lidOx + lidW + gap;
+      const barH = Math.max(28, Math.min(54, H * 0.45));
+      addCut(rectPts(barOx, lidOy, ridgeLen, barH));
+      addLabel(barOx + ridgeLen * 0.5, lidOy + barH * 0.5, `PHONE STAND BAR`, 3.0);
+      maxRight = Math.max(maxRight, barOx + ridgeLen);
+      partsCount++;
+    }
+    addLabel(lidOx + lidW * 0.5, lidOy + lidD * 0.86, `DROP-IN LID (${lidW.toFixed(0)}x${lidD.toFixed(0)})`);
+    maxRight = Math.max(maxRight, lidOx + lidW);
+    maxBottom = Math.max(maxBottom, lidOy + lidD);
+
+    const totalW = maxRight + gap;
+    const totalH = maxBottom + gap;
     return {
       svg: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8 -8 ${totalW + 16} ${totalH + 16}" width="${totalW}mm" height="${totalH}mm">${svgBody}</svg>`,
       dxf: convertPathsToDXF(dxfPaths),
